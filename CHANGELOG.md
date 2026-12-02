@@ -10,6 +10,18 @@
 - Explain the idle-connection case in the error text and in the README: a non-streaming request
   is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
+## [0.4.3] - 2026-12-02
+
+- Stream again. `/llm/v2/chat/completions` with `stream: true` answers real SSE frames, so text,
+  thinking and tool calls reach pi as they are generated instead of after the whole answer.
+  Measured against the live gateway: first token at 3.5 s, full answer at 5.0 s, 22 deltas.
+- Keep `/llm/v1/chat/completions` non-streaming as the safety net. v2 can answer `429` /
+  `code 200108` under its risk control, and v1's own streaming path is broken upstream
+  (`invalid upstream stream response` inside an SSE frame). A refused streaming attempt is
+  retried once against v1 and remembered for 10 minutes (30 for a risk-control block).
+- A stream that dies after content has started surfaces as an error instead of silently
+  restarting, and keep-alive or unparseable frames cost one frame, not the answer.
+
 ## [0.4.1] - 2026-11-24
 
 - Reject HTTP 200 business errors, missing choices, malformed completion payloads, and error

@@ -4,12 +4,12 @@
 
 **小浣熊 (SenseTime Raccoon) as a first-class [pi](https://pi.dev) provider**
 
-OAuth login · live model catalog · OpenAI-compatible responses
+OAuth login · live model catalog · token-by-token streaming
 
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-76%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-82%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -163,23 +163,31 @@ Grab it from the browser: log in at `xiaohuanxiong.com`, open DevTools → Netwo
 | Code exchange | `POST {origin}/api/web/auth/v1/login_with_authorization_code` |
 | Token refresh | `POST {origin}/api/web/auth/v1/refresh` |
 | Model catalog | `GET {origin}/api/web/llm/v2/model_catalog` |
-| Chat | `POST {origin}/api/web/llm/v1/chat/completions` (non-streaming) |
+| Chat (streaming) | `POST {origin}/api/web/llm/v2/chat/completions` with `stream: true` |
+| Chat (fallback) | `POST {origin}/api/web/llm/v1/chat/completions` (non-streaming) |
 | Balance | `GET {origin}/api/web/points/v1/balance` |
 | Entitlement | `GET {origin}/api/web/auth/v1/entitlement_info` |
 | Daily grant | `GET {origin}/api/web/office/v3/setting_info` |
 
 ---
 
-## Why the v1 endpoint
+## Why v2 streaming with a v1 fallback
 
-The gateway's `/llm/v2/chat/completions` sits behind a risk control that flags accounts calling
-it from anything but the official client — it answers `429` with `code 200108` and blocks model
+`/llm/v2/chat/completions` with `stream: true` answers real SSE frames, so text, thinking and
+tool calls reach pi as they are generated. Measured against the live gateway with a real
+account: first token at 3.5 s, full answer at 5.0 s, 22 incremental chunks.
+
+v2 also sits behind a risk control that can answer `429` with `code 200108` and block model
 calls for the account. `/llm/v1/chat/completions` serves the same OpenAI shape without that
-gate, but its streaming path answers `invalid upstream stream response`, so the extension calls
-the non-streaming path and synthesizes pi's event stream from the single response.
+gate, but its own streaming path is broken upstream — it answers
+`invalid upstream stream response` inside an SSE frame. So v1 is used non-streaming as the
+safety net: if the streaming attempt is refused before any content arrives, the same request
+is retried once against v1 and the full answer is synthesized into pi's event stream.
 
-The visible cost is that text arrives in one block instead of token by token. Tool calls,
-thinking, usage, and cancellation behave the same.
+A refusal is remembered — 10 minutes for a protocol failure, 30 minutes for a risk-control
+block — so later turns skip the failing path instead of paying a failed round trip every time.
+A stream that dies after content has started surfaces as an error rather than silently
+restarting.
 
 ## Wire compatibility
 
@@ -214,9 +222,10 @@ XHX_ORIGIN=http://127.0.0.1:18080 XHX_ACCESS_TOKEN=<token> \
 
 What the current test suite and earlier end-to-end runs cover:
 
-- **68 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, non-streaming completions (text, thinking, usage, tool calls, malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses, concurrent throttling, request options, system/tool transcript folding, image input), account endpoints, and provider registration.
+- **82 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
 - **A real `pi` process against the mock gateway** — text reply, tool-call round trip (pi executed `read` and sent the result back), thinking blocks, and the session-start catalog refresh.
 - **The live gateway with a real account** — `/login xhx` completed through the loopback redirect and stored an IAM JWT; a chat answered `1+1等于2。`; a tool-call round trip read a file and returned its contents; `/xhx-models` listed the seven live catalog models with their upstream descriptions; `points/v1/balance` returned the account's points.
+- **The live gateway, streaming, with a real account** — `llm/v2/chat/completions` with `stream: true` answered SSE; through the built extension the first token arrived at 3.5 s and the full answer at 5.0 s across 22 deltas. `llm/v1/chat/completions` with `stream: true` answers `{"status":{"code":9,"message":"invalid upstream stream response"}}`, which is why v1 is only used non-streaming.
 - **The live host without credentials** — `llm/v2/model_catalog` answers 401, `/code/authorize` answers 307, `auth/v1/refresh` answers `code=100002` for a malformed token, and a chat with a bogus token surfaces `401 authorization_verify_error`.
 - **The published tarball** — `pi -e npm:pi-provider-xhx --list-models` registers the provider.
 
@@ -226,7 +235,7 @@ What the current test suite and earlier end-to-end runs cover:
 
 - The gateway's "upload a file" entry point (upload to the Raccoon side, then reference it) is not implemented; images go inline as `data:` URLs.
 - Image input is declared for every catalog model. Models that do not accept images answer with an upstream error rather than being hidden from the picker.
-- Text arrives in one block because the working v1 endpoint is non-streaming. Thinking is requested through the catalog's `raccoon_thinking` levels; vendor-specific `reasoning_effort`, `thinking`, and `enable_thinking` fields are not sent.
+- Thinking is requested through the catalog's `raccoon_thinking` levels; vendor-specific `reasoning_effort`, `thinking`, and `enable_thinking` fields are not sent.
 - Upstream model behaviour, quotas, and risk controls can change without notice.
 
 ---

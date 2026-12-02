@@ -1,15 +1,20 @@
 /**
  * Streaming entry point.
  *
- * The gateway's `/llm/v2/chat/completions` endpoint is behind a risk control
- * that flags accounts using it from anything but the official client, and its
- * `/llm/v1/chat/completions` streaming path answers `invalid upstream stream
- * response`. The v1 endpoint's non-streaming path works and returns the full
- * OpenAI shape — content, `reasoning_content`, tool calls, usage — so the
- * extension calls that and synthesizes pi's event stream from the response.
+ * Two upstream paths, tried in order:
  *
- * The trade-off is that text arrives in one block instead of token by token.
- * Everything else (tool calls, thinking, usage, cancellation) behaves the same.
+ *   1. `/llm/v2/chat/completions` with `stream: true`. Verified against the live
+ *      gateway: it answers real SSE frames, so text, thinking and tool calls are
+ *      forwarded as they arrive and the first token lands in seconds.
+ *   2. `/llm/v1/chat/completions` without streaming. v2 sits behind a risk
+ *      control that can answer `429` / `code 200108` and block the account, and
+ *      v1's own streaming path is broken upstream (it answers
+ *      `invalid upstream stream response` inside an SSE frame). v1 non-streaming
+ *      always works, so it is the safety net.
+ *
+ * The fallback is only taken before any content event is emitted, so a stream
+ * that dies mid-answer surfaces as an error instead of silently restarting.
+ * A refusal is remembered for a while so later turns skip the failing path.
  */
 
 import {
@@ -30,7 +35,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { parseToolCallArguments } from "@earendil-works/pi-ai/utils/json-parse";
 import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai/utils/transcript";
-import { USER_AGENT, llmBaseV1, resolveOrigin } from "./constants.ts";
+import { USER_AGENT, llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 
 /** The gateway's risk control flags a huge output reservation on every call. */
@@ -214,6 +219,14 @@ export function toOpenAITools(tools: readonly Tool[]): unknown[] {
 	}));
 }
 
+interface CompletionUsage {
+	prompt_tokens?: number;
+	completion_tokens?: number;
+	total_tokens?: number;
+	prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+	completion_tokens_details?: { reasoning_tokens?: number };
+}
+
 interface CompletionResponse {
 	id?: string;
 	model?: string;
@@ -225,13 +238,29 @@ interface CompletionResponse {
 			tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[];
 		};
 	}[];
-	usage?: {
-		prompt_tokens?: number;
-		completion_tokens?: number;
-		total_tokens?: number;
-		prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
-		completion_tokens_details?: { reasoning_tokens?: number };
-	};
+	usage?: CompletionUsage;
+}
+
+interface StreamDelta {
+	content?: string | null;
+	reasoning_content?: string | null;
+	tool_calls?: {
+		index?: number;
+		id?: string;
+		function?: { name?: string; arguments?: string };
+	}[];
+}
+
+interface StreamChunk {
+	id?: string;
+	model?: string;
+	choices?: { index?: number; delta?: StreamDelta; finish_reason?: string | null }[];
+	usage?: CompletionUsage;
+	code?: number | string;
+	message?: string;
+	msg?: string;
+	error?: { message?: string };
+	status?: { code?: number | string; message?: string };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -301,13 +330,13 @@ function tokenCount(value: unknown): number {
 	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
 }
 
-function usageFrom(response: CompletionResponse): Usage {
-	const usage = response.usage ?? {};
-	const prompt = tokenCount(usage.prompt_tokens);
-	const cacheRead = tokenCount(usage.prompt_tokens_details?.cached_tokens);
-	const cacheWrite = tokenCount(usage.prompt_tokens_details?.cache_write_tokens);
+function usageFrom(usage: CompletionUsage | undefined): Usage {
+	const source = usage ?? {};
+	const prompt = tokenCount(source.prompt_tokens);
+	const cacheRead = tokenCount(source.prompt_tokens_details?.cached_tokens);
+	const cacheWrite = tokenCount(source.prompt_tokens_details?.cache_write_tokens);
 	const input = Math.max(0, prompt - cacheRead - cacheWrite);
-	const output = tokenCount(usage.completion_tokens);
+	const output = tokenCount(source.completion_tokens);
 	const result: Usage = {
 		input,
 		output,
@@ -316,8 +345,8 @@ function usageFrom(response: CompletionResponse): Usage {
 		totalTokens: input + output + cacheRead + cacheWrite,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 	};
-	if (usage.completion_tokens_details) {
-		result.reasoning = tokenCount(usage.completion_tokens_details.reasoning_tokens);
+	if (source.completion_tokens_details) {
+		result.reasoning = tokenCount(source.completion_tokens_details.reasoning_tokens);
 	}
 	return result;
 }
@@ -346,10 +375,10 @@ function describeFailure(error: unknown, timeoutMs: number): string {
 		return `${message}\n\nThe gateway has flagged this account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time: open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction — or sign in with another account.`;
 	}
 	if (isTimeoutFailure(message)) {
-		return `${message}\n\n上游在 ${timeoutMs}ms 内没有返回完整响应。非流式请求在模型思考期间不发送任何字节，长思考或大上下文最容易触发；可用 XHX_TIMEOUT_MS 调整上限。`;
+		return `${message}\n\n上游在 ${timeoutMs}ms 内没有返回完整响应。可用 XHX_TIMEOUT_MS 调整上限。`;
 	}
 	if (isTransportFailure(message)) {
-		return `${message}\n\n到网关的连接在响应完成前被中断。常见原因：本地代理的空闲超时（xaiproxy-bridge 的 PI_PROXY_IDLE_TIMEOUT）、上游网关超时、或网络抖动。非流式请求在模型思考期间保持静默，因此长思考请求最先受影响。`;
+		return `${message}\n\n到网关的连接在响应完成前被中断。常见原因：本地代理的空闲超时（xaiproxy-bridge 的 PI_PROXY_IDLE_TIMEOUT）、上游网关超时、或网络抖动。`;
 	}
 	return message;
 }
@@ -390,6 +419,422 @@ function abortedEvent(model: Model<Api>): AssistantMessageEvent {
 	};
 }
 
+/**
+ * A refused streaming attempt is remembered so later turns skip it instead of
+ * paying a failed round trip every time. A risk-control block is remembered for
+ * longer than a plain protocol failure.
+ */
+const STREAM_VERDICT_TTL_MS = 10 * 60 * 1000;
+const STREAM_BLOCKED_TTL_MS = 30 * 60 * 1000;
+let streamingDisabledUntil = 0;
+
+function streamingAllowed(): boolean {
+	return Date.now() >= streamingDisabledUntil;
+}
+
+function disableStreaming(ttlMs = STREAM_VERDICT_TTL_MS): void {
+	streamingDisabledUntil = Date.now() + ttlMs;
+}
+
+/** Test seam: forget a remembered streaming verdict. */
+export function resetStreamingVerdict(): void {
+	streamingDisabledUntil = 0;
+}
+
+function looksLikeBrokenStream(text: string): boolean {
+	if (/invalid upstream stream response/i.test(text)) return true;
+	try {
+		const value: unknown = JSON.parse(text);
+		if (!isRecord(value)) return false;
+		const code = value.code ?? (isRecord(value.status) ? value.status.code : undefined);
+		return (typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0");
+	} catch {
+		return false;
+	}
+}
+
+/** True when the frame carries the gateway's risk-control block. */
+function isRiskBlock(code: unknown, detail: string): boolean {
+	return String(code) === "200108" || detail.includes("200108");
+}
+
+/** Yield the payload of every `data:` line in an SSE body. */
+async function* ssePayloads(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+	const reader = body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = "";
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			buffer += decoder.decode(value, { stream: true });
+			let newline = buffer.indexOf("\n");
+			while (newline >= 0) {
+				const line = buffer.slice(0, newline).replace(/\r$/, "");
+				buffer = buffer.slice(newline + 1);
+				if (line.startsWith("data:")) yield line.slice(5).trim();
+				newline = buffer.indexOf("\n");
+			}
+		}
+		buffer += decoder.decode();
+		const tail = buffer.replace(/\r$/, "");
+		if (tail.startsWith("data:")) yield tail.slice(5).trim();
+	} finally {
+		reader.releaseLock();
+	}
+}
+
+interface StreamState {
+	output: AssistantMessage;
+	started: boolean;
+	textBlock?: { type: "text"; text: string };
+	thinkingBlock?: { type: "thinking"; thinking: string; thinkingSignature: string };
+	toolBlocks: Map<number, { block: ToolCall; args: string }>;
+	finishReason?: string | null;
+	usage?: CompletionUsage;
+}
+
+function ensureStarted(state: StreamState, stream: AssistantMessageEventStream): void {
+	if (state.started) return;
+	state.started = true;
+	stream.push({ type: "start", partial: state.output });
+}
+
+function appendText(state: StreamState, stream: AssistantMessageEventStream, delta: string): void {
+	ensureStarted(state, stream);
+	if (!state.textBlock) {
+		const block = { type: "text" as const, text: "" };
+		state.output.content.push(block);
+		state.textBlock = block;
+		stream.push({ type: "text_start", contentIndex: state.output.content.length - 1, partial: state.output });
+	}
+	state.textBlock.text += delta;
+	stream.push({
+		type: "text_delta",
+		contentIndex: state.output.content.length - 1,
+		delta,
+		partial: state.output,
+	});
+}
+
+function appendThinking(state: StreamState, stream: AssistantMessageEventStream, delta: string): void {
+	ensureStarted(state, stream);
+	if (!state.thinkingBlock) {
+		const block = { type: "thinking" as const, thinking: "", thinkingSignature: "reasoning_content" };
+		state.output.content.push(block);
+		state.thinkingBlock = block;
+		stream.push({ type: "thinking_start", contentIndex: state.output.content.length - 1, partial: state.output });
+	}
+	state.thinkingBlock.thinking += delta;
+	stream.push({
+		type: "thinking_delta",
+		contentIndex: state.output.content.length - 1,
+		delta,
+		partial: state.output,
+	});
+}
+
+function appendToolCall(
+	state: StreamState,
+	stream: AssistantMessageEventStream,
+	index: number,
+	call: NonNullable<StreamDelta["tool_calls"]>[number],
+): void {
+	ensureStarted(state, stream);
+	let entry = state.toolBlocks.get(index);
+	if (!entry) {
+		const block: ToolCall = {
+			type: "toolCall",
+			id: call.id ?? `call_${index}`,
+			name: call.function?.name ?? "",
+			arguments: {},
+		};
+		state.output.content.push(block);
+		entry = { block, args: "" };
+		state.toolBlocks.set(index, entry);
+		stream.push({ type: "toolcall_start", contentIndex: state.output.content.length - 1, partial: state.output });
+	}
+	if (call.id && entry.block.id.startsWith("call_")) entry.block.id = call.id;
+	if (call.function?.name && entry.block.name === "") entry.block.name = call.function.name;
+	const fragment = call.function?.arguments ?? "";
+	if (fragment !== "") {
+		entry.args += fragment;
+		stream.push({
+			type: "toolcall_delta",
+			contentIndex: state.output.content.length - 1,
+			delta: fragment,
+			partial: state.output,
+		});
+	}
+}
+
+function closeBlocks(state: StreamState, stream: AssistantMessageEventStream): void {
+	if (state.thinkingBlock) {
+		stream.push({
+			type: "thinking_end",
+			contentIndex: state.output.content.indexOf(state.thinkingBlock),
+			content: state.thinkingBlock.thinking,
+			partial: state.output,
+		});
+	}
+	if (state.textBlock) {
+		stream.push({
+			type: "text_end",
+			contentIndex: state.output.content.indexOf(state.textBlock),
+			content: state.textBlock.text,
+			partial: state.output,
+		});
+	}
+	for (const entry of state.toolBlocks.values()) {
+		Object.assign(entry.block, parseToolCallArguments(entry.args));
+		stream.push({
+			type: "toolcall_end",
+			contentIndex: state.output.content.indexOf(entry.block),
+			toolCall: entry.block,
+			partial: state.output,
+		});
+	}
+}
+
+function buildBody(
+	model: Model<Api>,
+	context: TranscriptContext,
+	options: SimpleStreamOptions | undefined,
+	stream: boolean,
+): Record<string, unknown> {
+	const normalized = resolveTranscript(context, false);
+	const tools = resolveTranscriptTools(normalized.messages, "none").requestTools;
+	const thinking = thinkingValue(model, options?.reasoning);
+	const requestedMaxTokens = Math.trunc(options?.maxTokens ?? model.maxTokens);
+	const body: Record<string, unknown> = {
+		model: model.id,
+		messages: toOpenAIMessages(normalized.messages),
+		stream,
+		max_tokens: Math.min(
+			requestedMaxTokens > 0 ? requestedMaxTokens : model.maxTokens,
+			maxOutputTokens(options?.env),
+		),
+		verbose: true,
+	};
+	if (tools.length > 0) {
+		body.tools = toOpenAITools(tools);
+		if (options?.toolChoice !== undefined) body.tool_choice = options.toolChoice;
+	}
+	if (thinking !== undefined) body.raccoon_thinking = thinking;
+	if (options?.temperature !== undefined) body.temperature = options.temperature;
+	Object.assign(
+		body,
+		model.samplingParams,
+		model.samplingParamsByThinkingLevel?.[options?.reasoning ?? "off"],
+		options?.samplingParams,
+	);
+	return body;
+}
+
+interface AttemptContext {
+	model: Model<Api>;
+	options: SimpleStreamOptions | undefined;
+	stream: AssistantMessageEventStream;
+	apiKey: string;
+	timeoutMs: number;
+	streamUrl: string;
+	plainUrl: string;
+	headers: Record<string, string>;
+	fetchImpl: typeof globalThis.fetch;
+}
+
+/** Run one request and return the response, after the shared pre-flight work. */
+/** Run one request and return the response, after the shared pre-flight work. */
+async function send(ctx: AttemptContext, body: Record<string, unknown>, url: string): Promise<Response> {
+	const payload = ctx.options?.onPayload ? ((await ctx.options.onPayload(body, ctx.model)) ?? body) : body;
+	await throttle(ctx.options?.signal, ctx.options?.env);
+	const response = await ctx.fetchImpl(url, {
+		method: "POST",
+		headers: ctx.headers,
+		body: JSON.stringify(payload),
+		signal: requestSignal(ctx.options?.signal, ctx.timeoutMs),
+	});
+	await ctx.options?.onResponse?.({ status: response.status, headers: Object.fromEntries(response.headers) }, ctx.model);
+	return response;
+}
+
+/**
+ * Consume an SSE answer. Returns false when the upstream refused to stream
+ * before any content event was emitted, so the caller can fall back.
+ */
+async function runStreaming(ctx: AttemptContext, body: Record<string, unknown>): Promise<boolean> {
+	const response = await send(ctx, body, ctx.streamUrl);
+	if (!response.ok) {
+		const raw = await response.text();
+		throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
+	}
+	const contentType = response.headers.get("content-type") ?? "";
+	if (!response.body || !contentType.includes("text/event-stream")) {
+		const raw = await response.text();
+		if (looksLikeBrokenStream(raw)) {
+			disableStreaming();
+			return false;
+		}
+		throw new Error(`上游没有返回事件流：${raw.slice(0, 300)}`);
+	}
+
+	const state: StreamState = {
+		output: {
+			role: "assistant",
+			content: [],
+			api: ctx.model.api,
+			provider: ctx.model.provider,
+			model: ctx.model.id,
+			usage: emptyUsage(),
+			stopReason: "pending",
+			timestamp: Date.now(),
+		},
+		started: false,
+		toolBlocks: new Map(),
+	};
+
+	for await (const payload of ssePayloads(response.body)) {
+		if (payload === "" || payload === "[DONE]") continue;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(payload);
+		} catch {
+			// A keep-alive or vendor-specific line costs one frame, not the answer.
+			continue;
+		}
+		if (!isRecord(parsed)) continue;
+		const chunk = parsed as unknown as StreamChunk;
+		const status = isRecord(chunk.status) ? chunk.status : undefined;
+		const code = chunk.code ?? status?.code;
+		if ((typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0")) {
+			const detail = String(chunk.message ?? chunk.msg ?? chunk.error?.message ?? status?.message ?? "");
+			if (!state.started) {
+				disableStreaming(isRiskBlock(code, detail) ? STREAM_BLOCKED_TTL_MS : STREAM_VERDICT_TTL_MS);
+				return false;
+			}
+			throw new Error(`上游错误：code=${String(code)} ${detail}`.trim());
+		}
+		if (chunk.id && !state.output.responseId) state.output.responseId = chunk.id;
+		if (chunk.model && chunk.model !== ctx.model.id && !state.output.responseModel) {
+			state.output.responseModel = chunk.model;
+		}
+		if (chunk.usage) state.usage = chunk.usage;
+		const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
+		if (!choice) continue;
+		if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+			state.finishReason = choice.finish_reason;
+			state.output.rawStopReason = choice.finish_reason;
+		}
+		const delta = choice.delta;
+		if (!delta) continue;
+		if (typeof delta.reasoning_content === "string" && delta.reasoning_content !== "") {
+			appendThinking(state, ctx.stream, delta.reasoning_content);
+		}
+		if (typeof delta.content === "string" && delta.content !== "") {
+			appendText(state, ctx.stream, delta.content);
+		}
+		if (Array.isArray(delta.tool_calls)) {
+			for (const [position, call] of delta.tool_calls.entries()) {
+				if (!isRecord(call)) continue;
+				appendToolCall(state, ctx.stream, typeof call.index === "number" ? call.index : position, call);
+			}
+		}
+	}
+
+	if (!state.started) {
+		// The stream ended without a single usable frame.
+		disableStreaming();
+		return false;
+	}
+
+	closeBlocks(state, ctx.stream);
+	state.output.usage = usageFrom(state.usage);
+	const thinking = thinkingValue(ctx.model, ctx.options?.reasoning);
+	if (thinking) state.output.providerThinkingLevel = thinking;
+	state.output.stopReason = state.toolBlocks.size > 0 ? "toolUse" : finishStopReason(state.finishReason);
+	ctx.stream.push({ type: "done", reason: state.output.stopReason, message: state.output });
+	ctx.stream.end();
+	return true;
+}
+
+/** Consume a single non-streaming answer. */
+async function runNonStreaming(ctx: AttemptContext, body: Record<string, unknown>): Promise<void> {
+	const response = await send(ctx, body, ctx.plainUrl);
+	const raw = await response.text();
+	if (!response.ok) throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
+	const parsed = parseCompletion(raw);
+	await ctx.options?.onProviderStreamEvent?.(parsed, ctx.model);
+
+	const choice = parsed.choices[0];
+	if (!choice) throw new Error("上游响应缺少 choices[0]");
+	const message = choice.message;
+	const text = message.content ?? "";
+	const reasoning = message.reasoning_content ?? "";
+	const calls = message.tool_calls ?? [];
+	const stopReason = finishStopReason(choice.finish_reason);
+
+	const output: AssistantMessage = {
+		role: "assistant",
+		content: [],
+		api: ctx.model.api,
+		provider: ctx.model.provider,
+		model: ctx.model.id,
+		usage: usageFrom(parsed.usage),
+		stopReason: "pending",
+		timestamp: Date.now(),
+	};
+	if (parsed.id) output.responseId = parsed.id;
+	if (parsed.model && parsed.model !== ctx.model.id) output.responseModel = parsed.model;
+	const thinking = thinkingValue(ctx.model, ctx.options?.reasoning);
+	if (thinking) output.providerThinkingLevel = thinking;
+	if (choice.finish_reason) output.rawStopReason = choice.finish_reason;
+
+	ctx.stream.push({ type: "start", partial: output });
+
+	if (reasoning !== "") {
+		const block = { type: "thinking" as const, thinking: "", thinkingSignature: "reasoning_content" };
+		output.content.push(block);
+		const index = output.content.length - 1;
+		ctx.stream.push({ type: "thinking_start", contentIndex: index, partial: output });
+		block.thinking = reasoning;
+		ctx.stream.push({ type: "thinking_delta", contentIndex: index, delta: reasoning, partial: output });
+		ctx.stream.push({ type: "thinking_end", contentIndex: index, content: reasoning, partial: output });
+	}
+
+	if (text !== "") {
+		const block = { type: "text" as const, text: "" };
+		output.content.push(block);
+		const index = output.content.length - 1;
+		ctx.stream.push({ type: "text_start", contentIndex: index, partial: output });
+		block.text = text;
+		ctx.stream.push({ type: "text_delta", contentIndex: index, delta: text, partial: output });
+		ctx.stream.push({ type: "text_end", contentIndex: index, content: text, partial: output });
+	}
+
+	for (const [position, call] of calls.entries()) {
+		const toolCall: ToolCall = {
+			type: "toolCall",
+			id: call.id ?? `call_${position}`,
+			name: call.function?.name ?? "",
+			...parseToolCallArguments(call.function?.arguments),
+		};
+		output.content.push(toolCall);
+		const index = output.content.length - 1;
+		ctx.stream.push({ type: "toolcall_start", contentIndex: index, partial: output });
+		ctx.stream.push({
+			type: "toolcall_delta",
+			contentIndex: index,
+			delta: call.function?.arguments ?? "",
+			partial: output,
+		});
+		ctx.stream.push({ type: "toolcall_end", contentIndex: index, toolCall, partial: output });
+	}
+
+	output.stopReason = stopReason;
+	ctx.stream.push({ type: "done", reason: output.stopReason, message: output });
+	ctx.stream.end();
+}
+
 export function streamXhx(
 	model: Model<Api>,
 	context: TranscriptContext,
@@ -403,120 +848,24 @@ export function streamXhx(
 			const apiKey = options?.apiKey;
 			if (!apiKey) throw new Error("No 小浣熊 access token. Run /login xhx or set XHX_ACCESS_TOKEN.");
 
-			const normalized = resolveTranscript(context, false);
-			const tools = resolveTranscriptTools(normalized.messages, "none").requestTools;
-			const thinking = thinkingValue(model, options?.reasoning);
-			const requestedMaxTokens = Math.trunc(options?.maxTokens ?? model.maxTokens);
-			const body: Record<string, unknown> = {
-				model: model.id,
-				messages: toOpenAIMessages(normalized.messages),
-				stream: false,
-				max_tokens: Math.min(requestedMaxTokens > 0 ? requestedMaxTokens : model.maxTokens, maxOutputTokens(options?.env)),
-				verbose: true,
-			};
-			if (tools.length > 0) {
-				body.tools = toOpenAITools(tools);
-				if (options?.toolChoice !== undefined) body.tool_choice = options.toolChoice;
-			}
-			if (thinking !== undefined) body.raccoon_thinking = thinking;
-			if (options?.temperature !== undefined) body.temperature = options.temperature;
-			Object.assign(
-				body,
-				model.samplingParams,
-				model.samplingParamsByThinkingLevel?.[options?.reasoning ?? "off"],
-				options?.samplingParams,
-			);
-
-			const payload = options?.onPayload ? ((await options.onPayload(body, model)) ?? body) : body;
-
-			await throttle(options?.signal, options?.env);
-			const fetchImpl = options?.fetch ?? globalThis.fetch;
-			const response = await fetchImpl(`${llmBaseV1(resolveOrigin(options?.env))}/chat/completions`, {
-				method: "POST",
+			const ctx: AttemptContext = {
+				model,
+				options,
+				stream,
+				apiKey,
+				timeoutMs,
+				streamUrl: `${llmBase(resolveOrigin(options?.env))}/chat/completions`,
+				plainUrl: `${llmBaseV1(resolveOrigin(options?.env))}/chat/completions`,
 				headers: clientHeaders(apiKey, { ...model.headers, ...options?.headers }, options?.env),
-				body: JSON.stringify(payload),
-				signal: requestSignal(options?.signal, timeoutMs),
-			});
-			await options?.onResponse?.({ status: response.status, headers: Object.fromEntries(response.headers) }, model);
-
-			const raw = await response.text();
-			if (!response.ok) throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
-			const parsed = parseCompletion(raw);
-			await options?.onProviderStreamEvent?.(parsed, model);
-
-			const choice = parsed.choices[0];
-			if (!choice) throw new Error("上游响应缺少 choices[0]");
-			const message = choice.message;
-			const text = message.content ?? "";
-			const reasoning = message.reasoning_content ?? "";
-			const calls = message.tool_calls ?? [];
-			const stopReason = finishStopReason(choice.finish_reason);
-
-			const output: AssistantMessage = {
-				role: "assistant",
-				content: [],
-				api: model.api,
-				provider: model.provider,
-				model: model.id,
-				usage: usageFrom(parsed),
-				stopReason: "pending",
-				timestamp: Date.now(),
+				fetchImpl: options?.fetch ?? globalThis.fetch,
 			};
-			if (parsed.id) output.responseId = parsed.id;
-			if (parsed.model && parsed.model !== model.id) output.responseModel = parsed.model;
-			if (thinking) output.providerThinkingLevel = thinking;
-			if (choice.finish_reason) output.rawStopReason = choice.finish_reason;
 
-			stream.push({ type: "start", partial: output });
-
-			if (reasoning !== "") {
-				const block = { type: "thinking" as const, thinking: "", thinkingSignature: "reasoning_content" };
-				output.content.push(block);
-				const index = output.content.length - 1;
-				stream.push({ type: "thinking_start", contentIndex: index, partial: output });
-				block.thinking = reasoning;
-				stream.push({ type: "thinking_delta", contentIndex: index, delta: reasoning, partial: output });
-				stream.push({ type: "thinking_end", contentIndex: index, content: reasoning, partial: output });
+			if (streamingAllowed()) {
+				const streamed = await runStreaming(ctx, buildBody(model, context, options, true));
+				if (streamed) return;
 			}
 
-			if (text !== "") {
-				const block = { type: "text" as const, text: "" };
-				output.content.push(block);
-				const index = output.content.length - 1;
-				stream.push({ type: "text_start", contentIndex: index, partial: output });
-				block.text = text;
-				stream.push({ type: "text_delta", contentIndex: index, delta: text, partial: output });
-				stream.push({ type: "text_end", contentIndex: index, content: text, partial: output });
-			}
-
-			for (const [position, call] of calls.entries()) {
-				const toolCall: ToolCall = {
-					type: "toolCall",
-					id: call.id ?? `call_${position}`,
-					name: call.function?.name ?? "",
-					...parseToolCallArguments(call.function?.arguments),
-				};
-				output.content.push(toolCall);
-				const index = output.content.length - 1;
-				stream.push({ type: "toolcall_start", contentIndex: index, partial: output });
-				stream.push({
-					type: "toolcall_delta",
-					contentIndex: index,
-					delta: call.function?.arguments ?? "",
-					partial: output,
-				});
-				stream.push({ type: "toolcall_end", contentIndex: index, toolCall, partial: output });
-			}
-
-			if (options?.signal?.aborted) {
-				stream.push(abortedEvent(model));
-				stream.end();
-				return;
-			}
-
-			output.stopReason = stopReason;
-			stream.push({ type: "done", reason: output.stopReason, message: output });
-			stream.end();
+			await runNonStreaming(ctx, buildBody(model, context, options, false));
 		} catch (error) {
 			if (options?.signal?.aborted) {
 				stream.push(abortedEvent(model));

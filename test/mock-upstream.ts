@@ -27,11 +27,16 @@ export interface MockOptions {
 	/** Access token lifetime in seconds. */
 	tokenTtlSeconds?: number;
 	/** Shape of the chat stream: normal, empty, malformed, unicode, or truncate. */
-	chatMode?: "normal" | "empty" | "malformed" | "unicode" | "truncate" | "blocked";
+	/** Shape of the chat answer: normal, empty, malformed, noisy, unicode, truncate, or blocked. */
+	chatMode?: "normal" | "empty" | "malformed" | "noisy" | "unicode" | "truncate" | "blocked";
+	/** Answer a streaming request with the upstream's broken-stream JSON error. */
+	streamBroken?: boolean;
 	/** Return this body instead of the normal successful completion. */
 	chatResponse?: unknown;
 	/** Delay a successful or overridden completion response. */
 	chatDelayMs?: number;
+	/** Delay between SSE frames, in ms. */
+	frameDelayMs?: number;
 	/** Fixed port for manual end-to-end runs; 0 picks a free one. */
 	port?: number;
 }
@@ -212,7 +217,7 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 				return;
 			}
 
-			if (path === "/api/web/llm/v1/chat/completions") {
+			if (path === "/api/web/llm/v1/chat/completions" || path === "/api/web/llm/v2/chat/completions") {
 				if (!authorized) {
 					sendJson(res, 401, { code: 401, message: "unauthorized" });
 					return;
@@ -242,10 +247,6 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 				if (options.chatDelayMs !== undefined) {
 					await new Promise((resolve) => setTimeout(resolve, options.chatDelayMs));
 				}
-				if (options.chatResponse !== undefined) {
-					sendJson(res, 200, options.chatResponse);
-					return;
-				}
 
 				const messages = Array.isArray(parsed.messages) ? parsed.messages : [];
 				const hasToolResult = messages.some((message) => (message as { role?: string }).role === "tool");
@@ -257,6 +258,89 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 						toolList[0]?.function?.name ??
 						"read_file")
 					: "";
+
+				const streamMode: string | undefined = options.chatMode;
+				if (parsed.stream === true) {
+					if (options.streamBroken) {
+						sendJson(res, 200, { code: 500, message: "invalid upstream stream response" });
+						return;
+					}
+					res.writeHead(200, {
+						"Content-Type": "text/event-stream; charset=utf-8",
+						"Cache-Control": "no-cache",
+						Connection: "keep-alive",
+					});
+					const base = { id: "chatcmpl-mock", object: "chat.completion.chunk", model: "sn-glm-5-3-flash" };
+					const frameDelay = options.frameDelayMs ?? 0;
+					const frame = async (delta: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+						if (frameDelay > 0) await new Promise((resolve) => setTimeout(resolve, frameDelay));
+						res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, ...extra }] })}\n\n`);
+					};
+					if (streamMode === "truncate") {
+						await frame({ content: "半" });
+						res.destroy();
+						return;
+					}
+					if (streamMode === "malformed") {
+						res.write("data: {not json at all\n\n");
+						res.write("data: [DONE]\n\n");
+						res.end();
+						return;
+					}
+					if (streamMode === "noisy") {
+						res.write(": keep-alive\n\n");
+						res.write("data: {not json at all\n\n");
+					}
+					if (wantsTool) {
+						await frame({ tool_calls: [{ index: 0, id: "call_1", function: { name: toolName, arguments: '{"path":' } }] });
+						await frame({ tool_calls: [{ index: 0, function: { arguments: '"a.txt"}' } }] });
+						await frame({}, { finish_reason: "tool_calls" });
+					} else if (streamMode === "empty") {
+						await frame({}, { finish_reason: "stop" });
+					} else if (streamMode === "unicode") {
+						await frame({ content: "🙂" });
+						await frame({ content: " done" });
+						await frame({}, { finish_reason: "stop" });
+					} else {
+						await frame({ reasoning_content: "先想" });
+						await frame({ reasoning_content: "一想" });
+						await frame({ content: "你好" });
+						await frame({ content: "，世界" });
+						await frame({}, { finish_reason: "stop" });
+					}
+					res.write(
+						`data: ${JSON.stringify({
+							...base,
+							choices: [],
+							usage: {
+								prompt_tokens: 10,
+								completion_tokens: 5,
+								total_tokens: 15,
+								completion_tokens_details: { reasoning_tokens: 2 },
+							},
+						})}\n\n`,
+					);
+					res.write("data: [DONE]\n\n");
+					res.end();
+					return;
+				}
+
+				const plainMode: string | undefined = options.chatMode;
+				if (plainMode === "truncate") {
+					res.writeHead(200, { "Content-Type": "application/json" });
+					res.write('{"id":"chatcmpl-mock","choices":');
+					res.destroy();
+					return;
+				}
+				if (plainMode === "malformed") {
+					res.writeHead(200, { "Content-Type": "application/json" });
+					res.end("{not json at all");
+					return;
+				}
+				if (options.chatResponse !== undefined) {
+					sendJson(res, 200, options.chatResponse);
+					return;
+				}
 
 				const message: Record<string, unknown> = { role: "assistant", content: "" };
 				let finish = "stop";

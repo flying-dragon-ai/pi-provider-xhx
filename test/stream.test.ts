@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai/compat";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import { toOpenAIMessages, streamXhx } from "../src/stream.ts";
+import { resetStreamingVerdict, streamXhx, toOpenAIMessages } from "../src/stream.ts";
 import { startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
 
 let mock: MockUpstream;
 
 beforeEach(async () => {
+	resetStreamingVerdict();
 	mock = await startMockUpstream();
 	process.env.XHX_ORIGIN = mock.origin;
 });
@@ -127,9 +128,9 @@ describe("streamXhx", () => {
 		await collect(streamXhx(model({ maxTokens: 100_000 }), userContext, { apiKey: mock.validAccessToken(), maxTokens: 100_000 }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
 		const body = JSON.parse(request?.body ?? "{}") as Record<string, unknown>;
-		expect(request?.path).toBe("/api/web/llm/v1/chat/completions");
 		expect(body.model).toBe("sn-glm-5-3-flash");
-		expect(body.stream).toBe(false);
+		expect(request?.path).toBe("/api/web/llm/v2/chat/completions");
+		expect(body.stream).toBe(true);
 		expect(body.max_tokens).toBe(16_384);
 		expect(body.verbose).toBe(true);
 		expect(request?.headers.authorization).toBe(`Bearer ${mock.validAccessToken()}`);
@@ -271,7 +272,7 @@ describe("streamXhx", () => {
 
 	it("reports an upstream business error returned with HTTP 200", async () => {
 		await mock.close();
-		mock = await startMockUpstream({ chatResponse: { code: 200108, message: "blocked by gateway" } });
+		mock = await startMockUpstream({ streamBroken: true, chatResponse: { code: 200108, message: "blocked by gateway" } });
 		process.env.XHX_ORIGIN = mock.origin;
 		const { types, final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		expect(types.at(-1)).toBe("error");
@@ -281,7 +282,7 @@ describe("streamXhx", () => {
 
 	it("rejects a successful response without choices", async () => {
 		await mock.close();
-		mock = await startMockUpstream({ chatResponse: { id: "chatcmpl-empty", choices: [] } });
+		mock = await startMockUpstream({ streamBroken: true, chatResponse: { id: "chatcmpl-empty", choices: [] } });
 		process.env.XHX_ORIGIN = mock.origin;
 		const { final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		expect(final?.stopReason).toBe("error");
@@ -291,6 +292,7 @@ describe("streamXhx", () => {
 	it("maps content filtering to an error instead of a successful stop", async () => {
 		await mock.close();
 		mock = await startMockUpstream({
+			streamBroken: true,
 			chatResponse: {
 				choices: [{ finish_reason: "content_filter", message: { role: "assistant", content: "filtered" } }],
 			},
@@ -304,6 +306,7 @@ describe("streamXhx", () => {
 	it("preserves malformed tool arguments for tool validation", async () => {
 		await mock.close();
 		mock = await startMockUpstream({
+			streamBroken: true,
 			chatResponse: {
 				choices: [{
 					finish_reason: "tool_calls",
@@ -327,6 +330,7 @@ describe("streamXhx", () => {
 	it("separates cached tokens and records reasoning usage", async () => {
 		await mock.close();
 		mock = await startMockUpstream({
+			streamBroken: true,
 			chatResponse: {
 				choices: [{ finish_reason: "stop", message: { role: "assistant", content: "ok" } }],
 				usage: {
@@ -459,5 +463,105 @@ describe("streamXhx", () => {
 		}));
 		expect(final?.stopReason).toBe("error");
 		expect(final?.errorMessage).toContain("XHX_TIMEOUT_MS");
+	});
+	it("streams text and thinking as separate deltas", async () => {
+		const events: { type: string; delta?: string }[] = [];
+		for await (const event of streamXhx(model(), userContext, { apiKey: mock.validAccessToken() })) {
+			events.push(event as { type: string; delta?: string });
+		}
+		const types = events.map((event) => event.type);
+		expect(types[0]).toBe("start");
+		expect(types.at(-1)).toBe("done");
+		expect(types.filter((type) => type === "thinking_delta")).toHaveLength(2);
+		expect(types.filter((type) => type === "text_delta")).toHaveLength(2);
+		expect(events.filter((event) => event.type === "text_delta").map((event) => event.delta)).toEqual([
+			"你好",
+			"，世界",
+		]);
+		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+		expect(JSON.parse(request?.body ?? "{}").stream).toBe(true);
+	});
+
+	it("assembles a tool call split across stream chunks", async () => {
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "TOOLCALL read a.txt", timestamp: Date.now() }],
+			tools: [
+				{
+					name: "read_file",
+					description: "Read a file",
+					parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+				},
+			],
+		});
+		const { types, final } = await collect(streamXhx(model(), context, { apiKey: mock.validAccessToken() }));
+		expect(types).toContain("toolcall_start");
+		expect(types).toContain("toolcall_end");
+		expect(final?.stopReason).toBe("toolUse");
+		expect(final?.content).toEqual([
+			{ type: "toolCall", id: "call_1", name: "read_file", arguments: { path: "a.txt" } },
+		]);
+	});
+
+	it("skips keep-alive and unparseable frames without losing the answer", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatMode: "noisy" });
+		process.env.XHX_ORIGIN = mock.origin;
+		const { types, final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(types.at(-1)).toBe("done");
+		expect(final?.content).toEqual([
+			{ type: "thinking", thinking: "先想一想", thinkingSignature: "reasoning_content" },
+			{ type: "text", text: "你好，世界" },
+		]);
+	});
+
+	it("falls back to a non-streaming call when the upstream refuses to stream", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ streamBroken: true });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const { types, final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(types.at(-1)).toBe("done");
+		expect(final?.content).toEqual([
+			{ type: "thinking", thinking: "先想一想", thinkingSignature: "reasoning_content" },
+			{ type: "text", text: "你好，世界" },
+		]);
+		const calls = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+		expect(calls).toHaveLength(2);
+		expect(JSON.parse(calls[0]?.body ?? "{}").stream).toBe(true);
+		expect(JSON.parse(calls[1]?.body ?? "{}").stream).toBe(false);
+
+		// The verdict is remembered: the next turn goes straight to non-streaming.
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		const after = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+		expect(after).toHaveLength(3);
+		expect(JSON.parse(after[2]?.body ?? "{}").stream).toBe(false);
+	});
+
+	it("reports a stream that dies after content instead of restarting it", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatMode: "truncate" });
+		process.env.XHX_ORIGIN = mock.origin;
+		const { types, final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(types.at(-1)).toBe("error");
+		expect(final?.stopReason).toBe("error");
+		const calls = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+		expect(calls).toHaveLength(1);
+	});
+	it("delivers the first token long before the answer finishes", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ frameDelayMs: 40 });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const startedAt = Date.now();
+		let firstDeltaAt = 0;
+		let doneAt = 0;
+		for await (const event of streamXhx(model(), userContext, { apiKey: mock.validAccessToken() })) {
+			if (event.type === "text_delta" && firstDeltaAt === 0) firstDeltaAt = Date.now();
+			if (event.type === "done") doneAt = Date.now();
+		}
+		expect(firstDeltaAt).toBeGreaterThan(0);
+		expect(doneAt).toBeGreaterThan(firstDeltaAt);
+		// Five frames at 40 ms: the first text delta must land well before the end.
+		expect(firstDeltaAt - startedAt).toBeLessThan(doneAt - startedAt - 40);
 	});
 });
