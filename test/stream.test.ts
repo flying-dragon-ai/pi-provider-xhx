@@ -670,4 +670,12 @@ describe("streamXhx", () => {
 			delete process.env.XHX_MAX_TOKENS;
 		}
 	});
+	it("reports the official client identity on every model call", async () => {
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+		expect(request?.headers["x-client-name"]).toBe("@raccoon/office-desktop");
+		expect(request?.headers["x-client-platform"]).toBe("desktop-windows-x64");
+		expect(request?.headers["x-client-version"]).toMatch(/^v\d/);
+		expect(request?.headers["x-client-channel"]).toBe("official");
+	});
 });

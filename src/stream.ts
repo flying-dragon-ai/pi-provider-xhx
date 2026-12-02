@@ -36,6 +36,7 @@ import {
 import { parseToolCallArguments } from "@earendil-works/pi-ai/utils/json-parse";
 import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai/utils/transcript";
 import { USER_AGENT, llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
+import { withIdentity } from "./device.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 
 function envInt(env: Record<string, string> | undefined, key: string): number | undefined {
@@ -106,14 +107,15 @@ function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): Abor
 
 /**
  * Header set the official web/desktop client sends on every model call:
- * `Authorization`, `Content-Type`, `X-Org-Code`, `X-Raccoon-Language`.
+ * `Authorization`, `Content-Type`, `X-Org-Code`, `X-Raccoon-Language`, plus the
+ * `x-client-*` identity set the official desktop client reports.
  */
 function clientHeaders(
 	apiKey: string,
 	extra: Record<string, string | null> | undefined,
 	env?: Record<string, string>,
 ): Record<string, string> {
-	return {
+	return withIdentity({
 		"Content-Type": "application/json",
 		Accept: "application/json",
 		Authorization: `Bearer ${apiKey}`,
@@ -121,7 +123,7 @@ function clientHeaders(
 		"X-Org-Code": (env?.XHX_ORG_CODE ?? process.env.XHX_ORG_CODE)?.trim() ?? "",
 		"X-Raccoon-Language": "zh",
 		...Object.fromEntries(Object.entries(extra ?? {}).filter(([, value]) => value !== null)),
-	};
+	});
 }
 
 /** The gateway's thinking field, mapped from pi's level through the model's map. */

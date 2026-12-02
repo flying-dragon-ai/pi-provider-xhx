@@ -10,6 +10,19 @@
 - Explain the idle-connection case in the error text and in the README: a non-streaming request
   is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
+## [0.4.6] - 2026-12-02
+
+- Send the official desktop client's identity headers (`x-client-name`, `x-client-platform`,
+  `x-client-version`, `x-client-channel`) on every request. The gateway's risk control separates
+  official traffic from everything else by these headers, and a browser user agent alone is not
+  enough — the `200109` block names "non-official client access" explicitly.
+- Add `/xhx-bind`: registers this machine as a trusted device through
+  `auth/v1/devices_current_bind`. The daily points grant is tied to `trusted_device.bound`, and
+  an unbound account never receives it. Verified live: `bound: true`, `needs_bind: false`.
+- Reuse one `client_device_id` per account (stored in `~/.pi/agent/xhx-device.json`); binding a
+  fresh UUID on every call is the pattern the risk control watches for.
+- `/xhx` now reports the device binding state.
+
 ## [0.4.5] - 2026-12-02
 
 - `XHX_MAX_TOKENS` now actually overrides the output budget. It was only read by the

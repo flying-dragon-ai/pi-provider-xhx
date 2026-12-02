@@ -6,8 +6,9 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { claimDailyGrant, fetchBalance } from "./api.ts";
+import { bindDevice, boundDeviceId } from "./device.ts";
 import { PROVIDER_ID, PROVIDER_NAME, llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
-import { tokenTail } from "./jwt.ts";
+import { jwtUserId, tokenTail } from "./jwt.ts";
 
 async function accessToken(ctx: ExtensionCommandContext): Promise<string | undefined> {
 	const token = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER_ID);
@@ -45,6 +46,7 @@ export function registerCommands(pi: ExtensionAPI): void {
 				`auth:     ${status.configured ? (status.source ?? "configured") : "未登录"}`,
 				`token:    ${token ? `…${tokenTail(token)}` : "—"}`,
 				`models:   ${models.length}`,
+				`device:   ${token ? (boundDeviceId(jwtUserId(token)) ?? "未绑定（运行 /xhx-bind）") : "—"}`,
 			];
 			if (token) {
 				try {
@@ -81,6 +83,25 @@ export function registerCommands(pi: ExtensionAPI): void {
 				ctx.ui.notify(`每日积分已触发${detail}`, "info");
 			} catch (error) {
 				ctx.ui.notify(`签到失败：${error instanceof Error ? error.message : String(error)}`, "error");
+			}
+		},
+	});
+
+	pi.registerCommand("xhx-bind", {
+		description: "绑定可信设备（官方客户端身份，解锁每日积分资格）",
+		handler: async (_args, ctx) => {
+			const token = await accessToken(ctx);
+			if (!requireToken(ctx, token)) return;
+			const userId = jwtUserId(token) || "unknown";
+			try {
+				const result = await bindDevice(token, userId);
+				const detail = result.deviceId !== "" ? result.deviceId : (boundDeviceId(userId) ?? "已存在");
+				ctx.ui.notify(
+					result.alreadyBound ? `设备此前已绑定：${detail}` : `设备绑定成功：${detail}`,
+					"info",
+				);
+			} catch (error) {
+				ctx.ui.notify(`绑定失败：${error instanceof Error ? error.message : String(error)}`, "error");
 			}
 		},
 	});

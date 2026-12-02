@@ -8,6 +8,7 @@
  */
 
 import { authBase, pointsBase, resolveOrigin } from "./constants.ts";
+import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
 
 export interface Balance {
@@ -50,7 +51,7 @@ async function fetchOrThrow(url: string, init: RequestInit): Promise<Response> {
 async function request(url: string, accessToken: string, headers: Record<string, string> = {}): Promise<Envelope> {
 	const response = await fetchOrThrow(url, {
 		method: "GET",
-		headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}`, ...headers },
+		headers: withIdentity({ Accept: "application/json", Authorization: `Bearer ${accessToken}`, ...headers }),
 	});
 	const raw = await response.text();
 	let parsed: unknown;

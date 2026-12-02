@@ -14,6 +14,7 @@ import type { ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, llmBase } from "./constants.ts";
 import { XHX_COMPAT } from "./compat.ts";
+import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
 
 /**
@@ -126,7 +127,7 @@ export async function fetchCatalog(accessToken: string, signal?: AbortSignal): P
 	try {
 		response = await fetch(`${llmBase()}/model_catalog`, {
 			method: "GET",
-			headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
+			headers: withIdentity({ Accept: "application/json", Authorization: `Bearer ${accessToken}` }),
 			...(signal ? { signal } : {}),
 		});
 	} catch (error) {

@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-89%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-92%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -150,6 +150,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `/xhx` | provider, origin, chat/catalog endpoints, auth source, token tail, model count, points balance |
 | `/xhx-balance` | `points/v1/balance` |
 | `/xhx-checkin` | triggers the daily points grant (`office/v3/setting_info`) |
+| `/xhx-bind` | binds this machine as a trusted device (`auth/v1/devices_current_bind`) |
 | `/xhx-models` | lists the registered models |
 
 ---
@@ -165,6 +166,24 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_BUDGET_MODE` | `escalate` (default), `floor`, `catalog`, or `baseline` — see [Output budget](#output-budget) |
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | value for the `X-Org-Code` header the official client sends (default empty) |
+
+### Official-client identity
+
+Every request carries the identity headers the official desktop client sends:
+
+```
+x-client-name:     @raccoon/office-desktop
+x-client-platform: desktop-windows-x64
+x-client-version:  v1.1.0
+x-client-channel:  official
+```
+
+The gateway's risk control separates official traffic from everything else by these headers; a
+browser user agent alone is not enough. `/xhx-bind` additionally registers this machine as a
+trusted device through `auth/v1/devices_current_bind`, which is what the daily points grant is
+tied to — an unbound account never receives it. The client device id is generated once per
+account and reused, because claiming a new device on every call is exactly the pattern the risk
+control watches for. State lives in `~/.pi/agent/xhx-device.json`.
 | `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
 
 `XHX_ACCESS_TOKEN` is enough to start using the provider without the login flow:

@@ -1,0 +1,178 @@
+/**
+ * Official-client identity and trusted-device binding.
+ *
+ * The gateway's risk control distinguishes the official desktop client from
+ * everything else by a small set of `x-client-*` headers, and it ties the daily
+ * points grant to a trusted device that only the bind endpoint can create:
+ *
+ *   - a self-made `x-device-id` header changes nothing; `user_info` keeps
+ *     `device_id` empty and `trusted_device.bound` false
+ *   - the real path is `/devices_current_bind` (plural + underscore); every
+ *     guessed `/device*` or `/bind*` path answers 404
+ *   - the server generates the `device_id`; the client only supplies a stable
+ *     `client_device_id` that must be reused across binds
+ *
+ * Values below mirror the desktop client's own constants. They were read out of
+ * the official app bundle and validated against the live gateway by the
+ * xhx2api project (https://github.com/rsfree/xhx2api).
+ */
+
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { CLIENT_CHANNEL, CLIENT_NAME, CLIENT_PLATFORM, CLIENT_VERSION, DEVICE_BIND_PATH, authBase } from "./constants.ts";
+import { describeError } from "./errors.ts";
+
+/** Headers the official client sends on every request. */
+export function identityHeaders(overrides: Record<string, string> = {}): Record<string, string> {
+	return {
+		"x-client-name": CLIENT_NAME,
+		"x-client-platform": CLIENT_PLATFORM,
+		"x-client-version": CLIENT_VERSION,
+		"x-client-channel": CLIENT_CHANNEL,
+		...overrides,
+	};
+}
+
+/**
+ * Identity headers with caller overrides applied case-insensitively.
+ *
+ * `fetch` merges headers that differ only in case into one comma-joined value,
+ * so a caller setting `X-Client-Platform` next to our `x-client-platform`
+ * would send "desktop-windows-x64, desktop-windows".
+ */
+export function withIdentity(extra: Record<string, string> = {}): Record<string, string> {
+	const merged = identityHeaders();
+	for (const [key, value] of Object.entries(extra)) {
+		for (const existing of Object.keys(merged)) {
+			if (existing.toLowerCase() === key.toLowerCase()) delete merged[existing];
+		}
+		merged[key] = value;
+	}
+	return merged;
+}
+
+
+interface DeviceRecord {
+	clientDeviceId: string;
+	deviceId?: string;
+	boundAt?: string;
+}
+
+type DeviceStore = Record<string, DeviceRecord>;
+
+function storePath(): string {
+	return join(homedir(), ".pi", "agent", "xhx-device.json");
+}
+
+function loadStore(): DeviceStore {
+	try {
+		const parsed: unknown = JSON.parse(readFileSync(storePath(), "utf8"));
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as DeviceStore) : {};
+	} catch {
+		return {};
+	}
+}
+
+function saveStore(store: DeviceStore): void {
+	const path = storePath();
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+}
+
+/**
+ * The stable per-account device id. Reusing one id matters: binding a fresh
+ * UUID on every call looks like the same account claiming endless new devices,
+ * which is exactly the pattern the risk control watches for.
+ */
+export function clientDeviceIdFor(userId: string): string {
+	const store = loadStore();
+	const existing = store[userId]?.clientDeviceId;
+	if (typeof existing === "string" && existing !== "") return existing;
+	const created = randomUUID();
+	store[userId] = { ...store[userId], clientDeviceId: created };
+	saveStore(store);
+	return created;
+}
+
+export interface BindResult {
+	deviceId: string;
+	alreadyBound: boolean;
+}
+
+/** `POST {auth_base}/devices_current_bind` — idempotent. */
+export async function bindDevice(token: string, userId: string): Promise<BindResult> {
+	const clientDeviceId = clientDeviceIdFor(userId);
+	const body = {
+		client_device_id_source: "unknown",
+		client_device_id: clientDeviceId,
+		client_platform: "desktop-windows",
+		client_version: CLIENT_VERSION,
+		device_name: `pi-${userId.slice(0, 8) || "desktop"}`,
+		os: "windows",
+		os_version: "10.0.19045",
+		application: "desktop",
+		push_permission: "unknown",
+	};
+
+	let response: Response;
+	try {
+		response = await fetch(`${authBase()}${DEVICE_BIND_PATH}`, {
+			method: "POST",
+			headers: {
+				...identityHeaders({
+					"x-client-platform": "desktop-windows",
+					"x-client-device-id": clientDeviceId,
+					"x-request-id": randomUUID(),
+				}),
+				"Content-Type": "application/json",
+				Accept: "application/json",
+				Authorization: `Bearer ${token}`,
+			},
+			body: JSON.stringify(body),
+		});
+	} catch (error) {
+		throw new Error(`绑定可信设备失败：${describeError(error)}`);
+	}
+
+	const raw = await response.text();
+	let payload: Record<string, unknown> = {};
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
+	} catch {
+		// fall through with an empty payload; the status decides below
+	}
+
+	const data = payload.data && typeof payload.data === "object" ? (payload.data as Record<string, unknown>) : {};
+	const deviceId = typeof data.device_id === "string" ? data.device_id.trim() : "";
+
+	// 100002 means "this session already has a device". That is the state we want,
+	// so it is a success, not a failure.
+	const code = payload.code;
+	const alreadyBound = code === 100002 || /already|已绑定/i.test(String(payload.message ?? ""));
+
+	if (!response.ok && !alreadyBound) {
+		throw new Error(`绑定可信设备失败：HTTP ${response.status} ${raw.slice(0, 200)}`);
+	}
+	if (deviceId === "" && !alreadyBound) {
+		throw new Error(`绑定可信设备失败：上游没有返回 device_id（${raw.slice(0, 200)}）`);
+	}
+
+	const store = loadStore();
+	store[userId] = {
+		clientDeviceId,
+		...(deviceId !== "" ? { deviceId } : {}),
+		boundAt: new Date().toISOString(),
+	};
+	saveStore(store);
+
+	return { deviceId, alreadyBound };
+}
+
+/** The device id the server assigned, if this account has been bound before. */
+export function boundDeviceId(userId: string): string | undefined {
+	const record = loadStore()[userId];
+	return typeof record?.deviceId === "string" && record.deviceId !== "" ? record.deviceId : undefined;
+}

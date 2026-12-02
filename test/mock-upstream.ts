@@ -36,6 +36,8 @@ export interface MockOptions {
 	chatResponse?: unknown;
 	/** Delay a successful or overridden completion response. */
 	chatDelayMs?: number;
+	/** Answer the device-bind endpoint with the already-bound code. */
+	bindAlreadyBound?: boolean;
 	/** Reject max_tokens outside this range with the platform's 400 body. */
 	maxTokensRange?: { lo: number; hi: number };
 	/** Delay between SSE frames, in ms. */
@@ -205,6 +207,23 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 					return;
 				}
 				sendJson(res, 200, { code: 0, data: { plan: "free", seats: 1 } });
+				return;
+			}
+
+			if (path === "/api/web/auth/v1/devices_current_bind") {
+				if (!authorized) {
+					sendJson(res, 401, { code: 200001, message: "authorization_empty_error" });
+					return;
+				}
+				const parsed = JSON.parse(body || "{}") as { client_device_id?: string };
+				if (options.bindAlreadyBound) {
+					sendJson(res, 200, { code: 100002, message: "already bound" });
+					return;
+				}
+				sendJson(res, 200, {
+					code: 0,
+					data: { device_id: `dev-${parsed.client_device_id ?? "x"}`, trusted_device: true },
+				});
 				return;
 			}
 

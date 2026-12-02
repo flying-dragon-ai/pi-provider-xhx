@@ -33,6 +33,7 @@ import {
 	loginTimeoutMs,
 	resolveOrigin,
 } from "./constants.ts";
+import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
 import { jwtExpiry, jwtUserId } from "./jwt.ts";
 
@@ -244,7 +245,7 @@ async function exchangeCode(code: string, signal: AbortSignal | undefined): Prom
 	try {
 		response = await fetch(`${authBase()}/login_with_authorization_code`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json", Accept: "application/json" },
+			headers: withIdentity({ "Content-Type": "application/json", Accept: "application/json" }),
 			body: JSON.stringify({ authorization_code: code }),
 			...(signal ? { signal } : {}),
 		});
@@ -341,7 +342,7 @@ export async function refreshXhx(credentials: OAuthCredentials, signal: AbortSig
 	try {
 		response = await fetch(`${authBase()}/refresh`, {
 			method: "POST",
-			headers: { "Content-Type": "application/json", Accept: "application/json" },
+			headers: withIdentity({ "Content-Type": "application/json", Accept: "application/json" }),
 			body: JSON.stringify({ refresh_token: previous.refresh }),
 			signal,
 		});

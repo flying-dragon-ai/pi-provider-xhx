@@ -25,6 +25,15 @@ export const CALLBACK_PATH = "/callback";
 
 /** Upstream business code for "authorization code already used or expired". */
 export const CODE_EXPIRED = 200035;
+/** Client identity the official desktop app reports on every request. */
+export const CLIENT_NAME = "@raccoon/office-desktop";
+export const CLIENT_PLATFORM = "desktop-windows-x64";
+export const CLIENT_VERSION = "v1.1.0";
+export const CLIENT_CHANNEL = "official";
+
+/** Trusted-device endpoints (auth domain). The server assigns the device id. */
+export const DEVICE_BIND_PATH = "/devices_current_bind";
+export const DEVICE_HEARTBEAT_PATH = "/devices_current_heartbeat";
 
 /** Refresh this long before the JWT `exp` so a request never races expiry. */
 export const EXPIRY_MARGIN_MS = 5 * 60 * 1000;

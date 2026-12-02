@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { claimDailyGrant, fetchBalance, fetchEntitlement } from "../src/api.ts";
+import { bindDevice } from "../src/device.ts";
 import xhxExtension from "../src/index.ts";
 import { FALLBACK_MODELS } from "../src/models.ts";
 import { startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
@@ -50,6 +51,37 @@ describe("account endpoints", () => {
 		));
 		await expect(fetchBalance("token")).resolves.toEqual({});
 	});
+describe("device binding", () => {
+	it("binds a trusted device and reuses one client_device_id", async () => {
+		const first = await bindDevice(mock.validAccessToken(), "7591340");
+		expect(first.alreadyBound).toBe(false);
+		expect(first.deviceId).toMatch(/^dev-/);
+
+		const request = mock.requests.find((r) => r.path.endsWith("/devices_current_bind"));
+		expect(request?.headers["x-client-device-id"]).toBeTruthy();
+		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
+		const body = JSON.parse(request?.body ?? "{}") as Record<string, string>;
+		expect(body.client_platform).toBe("desktop-windows");
+		expect(body.application).toBe("desktop");
+		expect(body.os).toBe("windows");
+
+		const second = await bindDevice(mock.validAccessToken(), "7591340");
+		const calls = mock.requests.filter((r) => r.path.endsWith("/devices_current_bind"));
+		expect(calls).toHaveLength(2);
+		const firstId = JSON.parse(calls[0]?.body ?? "{}").client_device_id;
+		const secondId = JSON.parse(calls[1]?.body ?? "{}").client_device_id;
+		expect(secondId).toBe(firstId);
+		expect(second.deviceId).toBe(first.deviceId);
+	});
+
+	it("treats the already-bound code as success", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ bindAlreadyBound: true });
+		process.env.XHX_ORIGIN = mock.origin;
+		const result = await bindDevice(mock.validAccessToken(), "7591340");
+		expect(result.alreadyBound).toBe(true);
+	});
+});
 });
 
 describe("extension factory", () => {
@@ -91,7 +123,7 @@ describe("extension factory", () => {
 
 	it("registers the account commands", () => {
 		const { commands } = load();
-		expect(commands).toEqual(["xhx", "xhx-balance", "xhx-checkin", "xhx-models"]);
+		expect(commands).toEqual(["xhx", "xhx-balance", "xhx-checkin", "xhx-bind", "xhx-models"]);
 	});
 
 	it("asks for a network catalog refresh on session start", () => {
