@@ -14,6 +14,7 @@ import type { ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, llmBase } from "./constants.ts";
 import { XHX_COMPAT } from "./compat.ts";
+import { describeError } from "./errors.ts";
 
 /**
  * Thinking control, as the catalog describes it under `params.raccoon_thinking`.
@@ -121,11 +122,16 @@ export function parseCatalog(payload: unknown): CatalogEntry[] {
 
 /** Fetch the catalog with a bearer token. Throws on transport or upstream errors. */
 export async function fetchCatalog(accessToken: string, signal?: AbortSignal): Promise<CatalogEntry[]> {
-	const response = await fetch(`${llmBase()}/model_catalog`, {
-		method: "GET",
-		headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
-		...(signal ? { signal } : {}),
-	});
+	let response: Response;
+	try {
+		response = await fetch(`${llmBase()}/model_catalog`, {
+			method: "GET",
+			headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
+			...(signal ? { signal } : {}),
+		});
+	} catch (error) {
+		throw new Error(`拉取模型目录失败：${describeError(error)}`);
+	}
 	const raw = await response.text();
 	if (!response.ok) {
 		throw new Error(`拉取模型目录失败：HTTP ${response.status} ${raw.slice(0, 200)}`);

@@ -33,6 +33,7 @@ import {
 	loginTimeoutMs,
 	resolveOrigin,
 } from "./constants.ts";
+import { describeError } from "./errors.ts";
 import { jwtExpiry, jwtUserId } from "./jwt.ts";
 
 const MAX_CODE_LENGTH = 8192;
@@ -239,12 +240,17 @@ function credentialsFromTokens(access: string, refresh: string, extra: Record<st
 }
 
 async function exchangeCode(code: string, signal: AbortSignal | undefined): Promise<OAuthCredentials> {
-	const response = await fetch(`${authBase()}/login_with_authorization_code`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json", Accept: "application/json" },
-		body: JSON.stringify({ authorization_code: code }),
-		...(signal ? { signal } : {}),
-	});
+	let response: Response;
+	try {
+		response = await fetch(`${authBase()}/login_with_authorization_code`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Accept: "application/json" },
+			body: JSON.stringify({ authorization_code: code }),
+			...(signal ? { signal } : {}),
+		});
+	} catch (error) {
+		throw new Error(`换取凭证失败：${describeError(error)}`);
+	}
 	const { status, body, raw } = await readEnvelope(response);
 
 	if (body.code === CODE_EXPIRED) {
@@ -331,12 +337,17 @@ export async function loginXhx(callbacks: OAuthLoginCallbacks): Promise<OAuthCre
 /** Exchange a refresh token for a new access token. */
 export async function refreshXhx(credentials: OAuthCredentials, signal: AbortSignal): Promise<OAuthCredentials> {
 	const previous = credentials as XhxCredentials;
-	const response = await fetch(`${authBase()}/refresh`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json", Accept: "application/json" },
-		body: JSON.stringify({ refresh_token: previous.refresh }),
-		signal,
-	});
+	let response: Response;
+	try {
+		response = await fetch(`${authBase()}/refresh`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json", Accept: "application/json" },
+			body: JSON.stringify({ refresh_token: previous.refresh }),
+			signal,
+		});
+	} catch (error) {
+		throw new Error(`刷新 token 失败：${describeError(error)}`);
+	}
 	const { status, body, raw } = await readEnvelope(response);
 
 	if (status < 200 || status >= 300) {

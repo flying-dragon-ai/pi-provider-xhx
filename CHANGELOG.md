@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.2] - 2026-12-02
+
+- Surface the `cause` chain of transport failures. `fetch failed` alone hid the real reason
+  (`UND_ERR_SOCKET`, `ECONNRESET`, `ETIMEDOUT`, a proxy closing an idle connection); the error
+  text now appends it after `<-` at every call site (chat, catalog, balance, login, refresh).
+- Add `XHX_TIMEOUT_MS` (default 600000) so a stalled request fails with an explicit budget
+  message instead of hanging until the transport gives up.
+- Explain the idle-connection case in the error text and in the README: a non-streaming request
+  is silent while the model thinks, so a proxy idle timeout looks like a network failure.
+
 ## [0.4.1] - 2026-11-24
 
 - Reject HTTP 200 business errors, missing choices, malformed completion payloads, and error

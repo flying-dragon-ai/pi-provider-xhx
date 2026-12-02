@@ -31,6 +31,7 @@ import {
 import { parseToolCallArguments } from "@earendil-works/pi-ai/utils/json-parse";
 import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai/utils/transcript";
 import { USER_AGENT, llmBaseV1, resolveOrigin } from "./constants.ts";
+import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 
 /** The gateway's risk control flags a huge output reservation on every call. */
 function maxOutputTokens(env?: Record<string, string>): number {
@@ -87,8 +88,14 @@ async function throttle(signal?: AbortSignal, env?: Record<string, string>): Pro
 	await run;
 }
 
-function requestSignal(signal: AbortSignal | undefined, timeoutMs: number | undefined): AbortSignal | undefined {
-	if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return signal;
+function requestTimeoutMs(env?: Record<string, string>): number {
+	const raw = (env?.XHX_TIMEOUT_MS ?? process.env.XHX_TIMEOUT_MS)?.trim();
+	const parsed = raw ? Number(raw) : Number.NaN;
+	const integer = Math.trunc(parsed);
+	return Number.isFinite(parsed) && integer > 0 ? integer : 600_000;
+}
+
+function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
 	const timeout = AbortSignal.timeout(Math.max(1, Math.trunc(timeoutMs)));
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
@@ -333,10 +340,16 @@ function finishStopReason(reason: string | null | undefined): "stop" | "length" 
 	}
 }
 
-function describeFailure(error: unknown): string {
-	const message = error instanceof Error ? error.message : String(error);
+function describeFailure(error: unknown, timeoutMs: number): string {
+	const message = describeError(error);
 	if (message.includes("200108")) {
 		return `${message}\n\nThe gateway has flagged this account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time: open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction — or sign in with another account.`;
+	}
+	if (isTimeoutFailure(message)) {
+		return `${message}\n\n上游在 ${timeoutMs}ms 内没有返回完整响应。非流式请求在模型思考期间不发送任何字节，长思考或大上下文最容易触发；可用 XHX_TIMEOUT_MS 调整上限。`;
+	}
+	if (isTransportFailure(message)) {
+		return `${message}\n\n到网关的连接在响应完成前被中断。常见原因：本地代理的空闲超时（xaiproxy-bridge 的 PI_PROXY_IDLE_TIMEOUT）、上游网关超时、或网络抖动。非流式请求在模型思考期间保持静默，因此长思考请求最先受影响。`;
 	}
 	return message;
 }
@@ -385,6 +398,7 @@ export function streamXhx(
 	const stream = createAssistantMessageEventStream();
 
 	void (async () => {
+		const timeoutMs = options?.timeoutMs ?? requestTimeoutMs(options?.env);
 		try {
 			const apiKey = options?.apiKey;
 			if (!apiKey) throw new Error("No 小浣熊 access token. Run /login xhx or set XHX_ACCESS_TOKEN.");
@@ -421,7 +435,7 @@ export function streamXhx(
 				method: "POST",
 				headers: clientHeaders(apiKey, { ...model.headers, ...options?.headers }, options?.env),
 				body: JSON.stringify(payload),
-				signal: requestSignal(options?.signal, options?.timeoutMs),
+				signal: requestSignal(options?.signal, timeoutMs),
 			});
 			await options?.onResponse?.({ status: response.status, headers: Object.fromEntries(response.headers) }, model);
 
@@ -507,7 +521,7 @@ export function streamXhx(
 			if (options?.signal?.aborted) {
 				stream.push(abortedEvent(model));
 			} else {
-				stream.push(errorEvent(model, describeFailure(error)));
+				stream.push(errorEvent(model, describeFailure(error, timeoutMs)));
 			}
 			stream.end();
 		}

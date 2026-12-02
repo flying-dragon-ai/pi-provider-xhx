@@ -8,6 +8,7 @@
  */
 
 import { authBase, pointsBase, resolveOrigin } from "./constants.ts";
+import { describeError } from "./errors.ts";
 
 export interface Balance {
 	available?: number;
@@ -37,8 +38,17 @@ function asNumber(value: unknown): number | undefined {
 	return undefined;
 }
 
+/** Wrap a transport failure so the operator sees the real cause, not just "fetch failed". */
+async function fetchOrThrow(url: string, init: RequestInit): Promise<Response> {
+	try {
+		return await fetch(url, init);
+	} catch (error) {
+		throw new Error(`请求失败：${describeError(error)}`);
+	}
+}
+
 async function request(url: string, accessToken: string, headers: Record<string, string> = {}): Promise<Envelope> {
-	const response = await fetch(url, {
+	const response = await fetchOrThrow(url, {
 		method: "GET",
 		headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}`, ...headers },
 	});

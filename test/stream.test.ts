@@ -435,4 +435,29 @@ describe("streamXhx", () => {
 		]);
 		expect(body.tools?.map((tool) => tool.function.name)).toEqual(["keep"]);
 	});
+	it("surfaces the transport cause instead of a bare fetch failed", async () => {
+		const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+		const failingFetch: typeof fetch = async () => {
+			throw new TypeError("fetch failed", { cause });
+		};
+		const { types, final } = await collect(streamXhx(model(), userContext, {
+			apiKey: mock.validAccessToken(),
+			fetch: failingFetch,
+		}));
+		expect(types.at(-1)).toBe("error");
+		expect(final?.errorMessage).toContain("UND_ERR_SOCKET");
+		expect(final?.errorMessage).toContain("PI_PROXY_IDLE_TIMEOUT");
+	});
+
+	it("names the timeout budget when the request runs out of time", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatDelayMs: 200 });
+		process.env.XHX_ORIGIN = mock.origin;
+		const { final } = await collect(streamXhx(model(), userContext, {
+			apiKey: mock.validAccessToken(),
+			timeoutMs: 20,
+		}));
+		expect(final?.stopReason).toBe("error");
+		expect(final?.errorMessage).toContain("XHX_TIMEOUT_MS");
+	});
 });

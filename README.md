@@ -9,7 +9,7 @@ OAuth login · live model catalog · OpenAI-compatible responses
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-68%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-76%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -143,6 +143,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_MAX_TOKENS` | output reservation sent with each request (default 16384; the catalog allows 100000) |
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | value for the `X-Org-Code` header the official client sends (default empty) |
+| `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
 
 `XHX_ACCESS_TOKEN` is enough to start using the provider without the login flow:
 
@@ -257,6 +258,15 @@ The catalog fetch failed. `/xhx` shows the origin and auth source; a 401 there m
 <summary><b>The gateway returns an empty response or a business error</b></summary>
 
 Empty choices, malformed JSON, and non-zero business codes are surfaced as errors rather than a successful empty answer. The error text includes the upstream detail; `/xhx` can separately check whether the token and account endpoints still work.
+
+</details>
+
+<details>
+<summary><b>fetch failed</b></summary>
+
+The connection died before the response completed. The error text now carries the real cause after `<-` (`UND_ERR_SOCKET`, `ECONNRESET`, `ETIMEDOUT`, …).
+
+The usual cause is a local proxy that closes idle connections: a non-streaming request sends nothing while the model thinks, so a long reasoning turn looks idle. `xaiproxy-bridge` used to cut such connections at 120 s; it now honours `PI_PROXY_IDLE_TIMEOUT` (default 600 s). Raise it, or lower the thinking level for that model.
 
 </details>
 
