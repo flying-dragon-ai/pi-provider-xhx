@@ -32,6 +32,7 @@ export interface MockOptions {
 	/** Answer a streaming request with the upstream's broken-stream JSON error. */
 	streamBroken?: boolean;
 	/** Return this body instead of the normal successful completion. */
+	/** Return this body instead of the normal successful completion (an array is consumed one per request). */
 	chatResponse?: unknown;
 	/** Delay a successful or overridden completion response. */
 	chatDelayMs?: number;
@@ -338,7 +339,11 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 					return;
 				}
 				if (options.chatResponse !== undefined) {
-					sendJson(res, 200, options.chatResponse);
+				if (options.chatResponse !== undefined) {
+					const queued = Array.isArray(options.chatResponse) ? options.chatResponse.shift() : options.chatResponse;
+					sendJson(res, 200, queued);
+					return;
+				}
 					return;
 				}
 

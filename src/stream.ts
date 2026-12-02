@@ -596,24 +596,66 @@ function closeBlocks(state: StreamState, stream: AssistantMessageEventStream): v
 	}
 }
 
+/**
+ * Output-budget policy.
+ *
+ * Thinking tokens are billed against `max_tokens`, so a budget that is too small
+ * comes back as `finish_reason=length` with an empty body, and a global ceiling
+ * silently truncates long answers. The ceiling therefore comes from the catalog
+ * (`model.maxTokens`), never from a constant; the floor only exists to keep an
+ * explicitly small budget from starving the answer.
+ *
+ * `XHX_BUDGET_MODE` selects a policy for the benchmark; the shipped default is
+ * the one that wins there.
+ */
+const MIN_OUTPUT_TOKENS = 2048;
+const ESCALATED_OUTPUT_TOKENS = 8192;
+
+type BudgetMode = "baseline" | "catalog" | "floor" | "escalate";
+
+function budgetMode(env?: Record<string, string>): BudgetMode {
+	const raw = (env?.XHX_BUDGET_MODE ?? process.env.XHX_BUDGET_MODE)?.trim();
+	return raw === "baseline" || raw === "catalog" || raw === "floor" ? raw : "escalate";
+}
+
+function outputBudget(
+	model: Model<Api>,
+	options: SimpleStreamOptions | undefined,
+	mode: BudgetMode,
+): number {
+	const requested = Math.trunc(options?.maxTokens ?? model.maxTokens);
+	const base = requested > 0 ? requested : model.maxTokens;
+	if (mode === "baseline") return Math.min(base, maxOutputTokens(options?.env));
+	if (mode === "catalog") return base;
+	return Math.max(base, MIN_OUTPUT_TOKENS);
+}
+
+/** `length` with an empty body but non-empty thinking: the budget went to reasoning. */
+function reasoningExhausted(output: AssistantMessage, stopReason: string): boolean {
+	if (stopReason !== "length") return false;
+	const hasText = output.content.some((part) => part.type === "text" && part.text.trim() !== "");
+	const hasToolCall = output.content.some((part) => part.type === "toolCall");
+	const hasThinking = output.content.some(
+		(part) => part.type === "thinking" && part.thinking.trim() !== "",
+	);
+	return !hasText && !hasToolCall && hasThinking;
+}
+
 function buildBody(
 	model: Model<Api>,
 	context: TranscriptContext,
 	options: SimpleStreamOptions | undefined,
 	stream: boolean,
+	budget: number,
 ): Record<string, unknown> {
 	const normalized = resolveTranscript(context, false);
 	const tools = resolveTranscriptTools(normalized.messages, "none").requestTools;
 	const thinking = thinkingValue(model, options?.reasoning);
-	const requestedMaxTokens = Math.trunc(options?.maxTokens ?? model.maxTokens);
 	const body: Record<string, unknown> = {
 		model: model.id,
 		messages: toOpenAIMessages(normalized.messages),
 		stream,
-		max_tokens: Math.min(
-			requestedMaxTokens > 0 ? requestedMaxTokens : model.maxTokens,
-			maxOutputTokens(options?.env),
-		),
+		max_tokens: budget,
 		verbose: true,
 	};
 	if (tools.length > 0) {
@@ -662,7 +704,11 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
  * Consume an SSE answer. Returns false when the upstream refused to stream
  * before any content event was emitted, so the caller can fall back.
  */
-async function runStreaming(ctx: AttemptContext, body: Record<string, unknown>): Promise<boolean> {
+async function runStreaming(
+	ctx: AttemptContext,
+	body: Record<string, unknown>,
+	mode: BudgetMode,
+): Promise<boolean> {
 	const response = await send(ctx, body, ctx.streamUrl);
 	if (!response.ok) {
 		const raw = await response.text();
@@ -752,13 +798,23 @@ async function runStreaming(ctx: AttemptContext, body: Record<string, unknown>):
 	const thinking = thinkingValue(ctx.model, ctx.options?.reasoning);
 	if (thinking) state.output.providerThinkingLevel = thinking;
 	state.output.stopReason = state.toolBlocks.size > 0 ? "toolUse" : finishStopReason(state.finishReason);
+	if (mode === "escalate" && reasoningExhausted(state.output, state.output.stopReason)) {
+		throw new Error(
+			`模型把 max_tokens（${String(body.max_tokens)}）全用于思考、正文为空（finish_reason=length）。提高 XHX_MAX_TOKENS 后重试，或换一个非思考型模型。`,
+		);
+	}
 	ctx.stream.push({ type: "done", reason: state.output.stopReason, message: state.output });
 	ctx.stream.end();
 	return true;
 }
 
 /** Consume a single non-streaming answer. */
-async function runNonStreaming(ctx: AttemptContext, body: Record<string, unknown>): Promise<void> {
+async function runNonStreaming(
+	ctx: AttemptContext,
+	body: Record<string, unknown>,
+	canEscalate: boolean,
+	budget: number,
+): Promise<number | undefined> {
 	const response = await send(ctx, body, ctx.plainUrl);
 	const raw = await response.text();
 	if (!response.ok) throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
@@ -830,9 +886,16 @@ async function runNonStreaming(ctx: AttemptContext, body: Record<string, unknown
 		ctx.stream.push({ type: "toolcall_end", contentIndex: index, toolCall, partial: output });
 	}
 
+	if (reasoningExhausted(output, stopReason)) {
+		if (canEscalate) return ESCALATED_OUTPUT_TOKENS;
+		throw new Error(
+			`模型把 max_tokens（${budget}）全用于思考、正文为空（finish_reason=length）。提高 XHX_MAX_TOKENS 后重试，或换一个非思考型模型。`,
+		);
+	}
 	output.stopReason = stopReason;
 	ctx.stream.push({ type: "done", reason: output.stopReason, message: output });
 	ctx.stream.end();
+	return undefined;
 }
 
 export function streamXhx(
@@ -860,12 +923,26 @@ export function streamXhx(
 				fetchImpl: options?.fetch ?? globalThis.fetch,
 			};
 
+			const mode = budgetMode(options?.env);
+			let budget = outputBudget(model, options, mode);
+			let escalated = false;
+
 			if (streamingAllowed()) {
-				const streamed = await runStreaming(ctx, buildBody(model, context, options, true));
+				const streamed = await runStreaming(ctx, buildBody(model, context, options, true, budget), mode);
 				if (streamed) return;
 			}
 
-			await runNonStreaming(ctx, buildBody(model, context, options, false));
+			for (;;) {
+				const retry = await runNonStreaming(
+					ctx,
+					buildBody(model, context, options, false, budget),
+					mode === "escalate" && !escalated,
+					budget,
+				);
+				if (retry === undefined) return;
+				escalated = true;
+				budget = Math.max(budget, retry);
+			}
 		} catch (error) {
 			if (options?.signal?.aborted) {
 				stream.push(abortedEvent(model));

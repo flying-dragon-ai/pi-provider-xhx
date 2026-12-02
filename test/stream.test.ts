@@ -131,7 +131,7 @@ describe("streamXhx", () => {
 		expect(body.model).toBe("sn-glm-5-3-flash");
 		expect(request?.path).toBe("/api/web/llm/v2/chat/completions");
 		expect(body.stream).toBe(true);
-		expect(body.max_tokens).toBe(16_384);
+		expect(body.max_tokens).toBe(100_000);
 		expect(body.verbose).toBe(true);
 		expect(request?.headers.authorization).toBe(`Bearer ${mock.validAccessToken()}`);
 		expect(request?.headers["user-agent"]).toMatch(/^Mozilla\/5\.0 \(Windows NT 10\.0/);
@@ -563,5 +563,81 @@ describe("streamXhx", () => {
 		expect(doneAt).toBeGreaterThan(firstDeltaAt);
 		// Five frames at 40 ms: the first text delta must land well before the end.
 		expect(firstDeltaAt - startedAt).toBeLessThan(doneAt - startedAt - 40);
+	});
+	it("sends the catalog output budget instead of a global cap", async () => {
+		const big = model({ maxTokens: 100_000 });
+		await collect(streamXhx(big, userContext, { apiKey: mock.validAccessToken() }));
+		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+		expect(JSON.parse(request?.body ?? "{}").max_tokens).toBe(100_000);
+	});
+
+	it("keeps the old 16384 cap only when the baseline policy is selected", async () => {
+		process.env.XHX_BUDGET_MODE = "baseline";
+		try {
+			const big = model({ maxTokens: 100_000 });
+			await collect(streamXhx(big, userContext, { apiKey: mock.validAccessToken() }));
+			const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+			expect(JSON.parse(request?.body ?? "{}").max_tokens).toBe(16_384);
+		} finally {
+			delete process.env.XHX_BUDGET_MODE;
+		}
+	});
+
+	it("lifts an explicitly tiny budget to the floor", async () => {
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken(), maxTokens: 64 }));
+		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+		expect(JSON.parse(request?.body ?? "{}").max_tokens).toBe(2048);
+	});
+
+	it("retries once at 8192 when thinking ate the whole budget", async () => {
+		await mock.close();
+		mock = await startMockUpstream({
+			streamBroken: true,
+			chatResponse: [
+				{
+					choices: [
+						{
+							finish_reason: "length",
+							message: { role: "assistant", content: "", reasoning_content: "想了很久" },
+						},
+					],
+					usage: { prompt_tokens: 10, completion_tokens: 256, total_tokens: 266 },
+				},
+				{
+					choices: [{ finish_reason: "stop", message: { role: "assistant", content: "答案" } }],
+					usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+				},
+			],
+		});
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const { types, final } = await collect(
+			streamXhx(model(), userContext, { apiKey: mock.validAccessToken(), maxTokens: 256 }),
+		);
+		expect(types.at(-1)).toBe("done");
+		expect(final?.content).toEqual([{ type: "text", text: "答案" }]);
+
+		const calls = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+		const plain = calls.filter((r) => JSON.parse(r.body).stream === false);
+		expect(plain).toHaveLength(2);
+		expect(JSON.parse(plain[0]?.body ?? "{}").max_tokens).toBe(2048);
+		expect(JSON.parse(plain[1]?.body ?? "{}").max_tokens).toBe(8192);
+	});
+
+	it("reports an actionable error when the budget is exhausted twice", async () => {
+		await mock.close();
+		const exhausted = {
+			choices: [
+				{ finish_reason: "length", message: { role: "assistant", content: "", reasoning_content: "想了很久" } },
+			],
+		};
+		mock = await startMockUpstream({ streamBroken: true, chatResponse: [exhausted, exhausted] });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const { types, final } = await collect(
+			streamXhx(model(), userContext, { apiKey: mock.validAccessToken(), maxTokens: 256 }),
+		);
+		expect(types.at(-1)).toBe("error");
+		expect(final?.errorMessage).toContain("全用于思考");
 	});
 });
