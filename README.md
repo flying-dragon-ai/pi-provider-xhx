@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-87%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-89%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -105,6 +105,12 @@ A seven-model fallback list (the current live catalog) is registered at load tim
 
 ### Output budget
 
+The budget is the catalog's `max_tokens` (100K for most models). `XHX_MAX_TOKENS` overrides it in
+every mode, and when the platform rejects a value it names the accepted range in the 400 body
+(`Range of max_tokens should be [1, N]` / `max_tokens参数非法：限制数值范围[1,N]`); that range is
+parsed and the request is retried once inside it, so the real ceiling is discovered instead of
+guessed.
+
 Thinking tokens are billed against `max_tokens`, so a budget that is too small comes back as
 `finish_reason=length` with an empty body, and a global ceiling silently truncates long answers.
 The budget therefore comes from the catalog (`max_tokens`, 100K for most models), with a 2048
@@ -155,7 +161,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_ACCESS_TOKEN` | use a token directly instead of `/login`; also the fallback when no credential is stored |
 | `XHX_ORIGIN` | point the extension at a mirror or a local mock (default `https://xiaohuanxiong.com`) |
 | `XHX_LOGIN_TIMEOUT_MS` | how long the loopback login waits for the browser before offering a paste (default 300000) |
-| `XHX_MAX_TOKENS` | override the output budget; unset means the catalog's `max_tokens` |
+| `XHX_MAX_TOKENS` | explicit output budget; wins over the catalog value in every mode. If the platform refuses it, the accepted range is read from the 400 body and the request is retried once inside it |
 | `XHX_BUDGET_MODE` | `escalate` (default), `floor`, `catalog`, or `baseline` — see [Output budget](#output-budget) |
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | value for the `X-Org-Code` header the official client sends (default empty) |

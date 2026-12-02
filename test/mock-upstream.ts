@@ -36,6 +36,8 @@ export interface MockOptions {
 	chatResponse?: unknown;
 	/** Delay a successful or overridden completion response. */
 	chatDelayMs?: number;
+	/** Reject max_tokens outside this range with the platform's 400 body. */
+	maxTokensRange?: { lo: number; hi: number };
 	/** Delay between SSE frames, in ms. */
 	frameDelayMs?: number;
 	/** Fixed port for manual end-to-end runs; 0 picks a free one. */
@@ -260,6 +262,17 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 						"read_file")
 					: "";
 
+				if (options.maxTokensRange) {
+					const requested = Number(parsed.max_tokens);
+					const { lo, hi } = options.maxTokensRange;
+					if (Number.isFinite(requested) && (requested < lo || requested > hi)) {
+						sendJson(res, 400, {
+							code: 400,
+							message: `max_tokens参数非法：限制数值范围[${lo},${hi}]`,
+						});
+						return;
+					}
+				}
 				const streamMode: string | undefined = options.chatMode;
 				if (parsed.stream === true) {
 					if (options.streamBroken) {

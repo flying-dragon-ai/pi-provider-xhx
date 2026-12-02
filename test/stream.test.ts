@@ -640,4 +640,34 @@ describe("streamXhx", () => {
 		expect(types.at(-1)).toBe("error");
 		expect(final?.errorMessage).toContain("全用于思考");
 	});
+	it("honours XHX_MAX_TOKENS above the catalog value", async () => {
+		process.env.XHX_MAX_TOKENS = "200000";
+		try {
+			await collect(streamXhx(model({ maxTokens: 100_000 }), userContext, { apiKey: mock.validAccessToken() }));
+			const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+			expect(JSON.parse(request?.body ?? "{}").max_tokens).toBe(200_000);
+		} finally {
+			delete process.env.XHX_MAX_TOKENS;
+		}
+	});
+
+	it("clamps to the range the platform names and retries once", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ maxTokensRange: { lo: 1, hi: 131_072 } });
+		process.env.XHX_ORIGIN = mock.origin;
+		process.env.XHX_MAX_TOKENS = "200000";
+		try {
+			const { types, final } = await collect(
+				streamXhx(model({ maxTokens: 100_000 }), userContext, { apiKey: mock.validAccessToken() }),
+			);
+			expect(types.at(-1)).toBe("done");
+			expect(final?.stopReason).toBe("stop");
+			const calls = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+			expect(calls).toHaveLength(2);
+			expect(JSON.parse(calls[0]?.body ?? "{}").max_tokens).toBe(200_000);
+			expect(JSON.parse(calls[1]?.body ?? "{}").max_tokens).toBe(131_072);
+		} finally {
+			delete process.env.XHX_MAX_TOKENS;
+		}
+	});
 });

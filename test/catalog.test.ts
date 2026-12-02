@@ -177,7 +177,7 @@ describe("toModelConfigs", () => {
 			{ id: "x", name: "X", description: "", tags: [], visible: true },
 		]) as unknown as { contextWindow?: number; maxTokens?: number }[];
 		expect(config?.contextWindow).toBe(128_000);
-		expect(config?.maxTokens).toBe(8_192);
+		expect(config?.maxTokens).toBe(32_768);
 	});
 });
 

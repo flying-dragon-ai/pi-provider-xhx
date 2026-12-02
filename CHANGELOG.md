@@ -10,6 +10,15 @@
 - Explain the idle-connection case in the error text and in the README: a non-streaming request
   is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
+## [0.4.5] - 2026-12-02
+
+- `XHX_MAX_TOKENS` now actually overrides the output budget. It was only read by the
+  `baseline` policy, so setting it in the default mode did nothing.
+- Read the platform's accepted `max_tokens` range from its 400 body and retry once inside it.
+  The ceiling varies per model and changes over time, so it is discovered instead of guessed.
+- Raise the fallback output budget from 8192 to 32768 for catalog entries that omit
+  `max_tokens`; 8192 silently halved the output of any model the catalog under-declares.
+
 ## [0.4.4] - 2026-12-02
 
 - Take the output budget from the catalog instead of a global 16384 cap. The cap silently

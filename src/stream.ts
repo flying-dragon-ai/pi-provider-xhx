@@ -38,12 +38,11 @@ import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai
 import { USER_AGENT, llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 
-/** The gateway's risk control flags a huge output reservation on every call. */
-function maxOutputTokens(env?: Record<string, string>): number {
-	const raw = (env?.XHX_MAX_TOKENS ?? process.env.XHX_MAX_TOKENS)?.trim();
+function envInt(env: Record<string, string> | undefined, key: string): number | undefined {
+	const raw = (env?.[key] ?? process.env[key])?.trim();
 	const parsed = raw ? Number(raw) : Number.NaN;
 	const integer = Math.trunc(parsed);
-	return Number.isFinite(parsed) && integer > 0 ? integer : 16_384;
+	return Number.isFinite(parsed) && integer > 0 ? integer : undefined;
 }
 
 function minRequestIntervalMs(env?: Record<string, string>): number {
@@ -623,11 +622,51 @@ function outputBudget(
 	options: SimpleStreamOptions | undefined,
 	mode: BudgetMode,
 ): number {
+	// An explicit XHX_MAX_TOKENS wins over both the request and the catalog: it is
+	// the operator's own choice, and the 400-range clamp below corrects it if the
+	// platform refuses the value.
+	const override = envInt(options?.env, "XHX_MAX_TOKENS");
 	const requested = Math.trunc(options?.maxTokens ?? model.maxTokens);
-	const base = requested > 0 ? requested : model.maxTokens;
-	if (mode === "baseline") return Math.min(base, maxOutputTokens(options?.env));
+	const base = override ?? (requested > 0 ? requested : model.maxTokens);
+	if (mode === "baseline") return Math.min(base, override ?? 16_384);
 	if (mode === "catalog") return base;
 	return Math.max(base, MIN_OUTPUT_TOKENS);
+}
+
+/**
+ * The platform states its accepted range in a 400 body, in two dialects:
+ *   Range of max_tokens should be [1, 131072]
+ *   max_tokens参数非法：限制数值范围[1,131072]
+ * The range varies per model and changes over time, so it is read from the
+ * error instead of being hardcoded.
+ */
+class BudgetRangeError extends Error {
+	constructor(
+		readonly lo: number,
+		readonly hi: number,
+		message: string,
+	) {
+		super(message);
+		this.name = "BudgetRangeError";
+	}
+}
+
+function maxTokensRangeFromError(text: string): { lo: number; hi: number } | undefined {
+	const match = /max_tokens[^\[\]]{0,40}\[\s*(\d+)\s*,\s*(\d+)\s*\]/i.exec(text);
+	if (!match) return undefined;
+	const lo = Number(match[1]);
+	const hi = Number(match[2]);
+	return Number.isFinite(lo) && Number.isFinite(hi) && hi > 0 ? { lo, hi } : undefined;
+}
+
+/** Throw a typed error when a 400 names the accepted max_tokens range. */
+async function budgetRangeFailure(response: Response): Promise<never> {
+	const raw = await response.text();
+	if (response.status === 400) {
+		const range = maxTokensRangeFromError(raw);
+		if (range) throw new BudgetRangeError(range.lo, range.hi, raw.slice(0, 300));
+	}
+	throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
 }
 
 /** `length` with an empty body but non-empty thinking: the budget went to reasoning. */
@@ -710,10 +749,7 @@ async function runStreaming(
 	mode: BudgetMode,
 ): Promise<boolean> {
 	const response = await send(ctx, body, ctx.streamUrl);
-	if (!response.ok) {
-		const raw = await response.text();
-		throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
-	}
+	if (!response.ok) await budgetRangeFailure(response);
 	const contentType = response.headers.get("content-type") ?? "";
 	if (!response.body || !contentType.includes("text/event-stream")) {
 		const raw = await response.text();
@@ -816,8 +852,8 @@ async function runNonStreaming(
 	budget: number,
 ): Promise<number | undefined> {
 	const response = await send(ctx, body, ctx.plainUrl);
+	if (!response.ok) await budgetRangeFailure(response);
 	const raw = await response.text();
-	if (!response.ok) throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
 	const parsed = parseCompletion(raw);
 	await ctx.options?.onProviderStreamEvent?.(parsed, ctx.model);
 
@@ -926,22 +962,37 @@ export function streamXhx(
 			const mode = budgetMode(options?.env);
 			let budget = outputBudget(model, options, mode);
 			let escalated = false;
-
-			if (streamingAllowed()) {
-				const streamed = await runStreaming(ctx, buildBody(model, context, options, true, budget), mode);
-				if (streamed) return;
-			}
+			let clamped = false;
 
 			for (;;) {
-				const retry = await runNonStreaming(
-					ctx,
-					buildBody(model, context, options, false, budget),
-					mode === "escalate" && !escalated,
-					budget,
-				);
-				if (retry === undefined) return;
-				escalated = true;
-				budget = Math.max(budget, retry);
+				try {
+					if (streamingAllowed()) {
+						const streamed = await runStreaming(
+							ctx,
+							buildBody(model, context, options, true, budget),
+							mode,
+						);
+						if (streamed) return;
+					}
+
+					const retry = await runNonStreaming(
+						ctx,
+						buildBody(model, context, options, false, budget),
+						mode === "escalate" && !escalated,
+						budget,
+					);
+					if (retry === undefined) return;
+					escalated = true;
+					budget = Math.max(budget, retry);
+				} catch (error) {
+					// The platform named its accepted range: clamp once and retry.
+					if (error instanceof BudgetRangeError && !clamped) {
+						clamped = true;
+						budget = Math.min(Math.max(budget, Math.max(error.lo, MIN_OUTPUT_TOKENS)), error.hi);
+						continue;
+					}
+					throw error;
+				}
 			}
 		} catch (error) {
 			if (options?.signal?.aborted) {

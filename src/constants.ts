@@ -37,7 +37,7 @@ export const USER_AGENT =
 	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
-export const DEFAULT_MAX_TOKENS = 8_192;
+export const DEFAULT_MAX_TOKENS = 32_768;
 
 /** `XHX_ORIGIN` points the extension at a mirror or a local mock. */
 export function resolveOrigin(env?: Record<string, string>): string {
