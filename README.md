@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-82%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-87%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -101,7 +101,22 @@ A seven-model fallback list (the current live catalog) is registered at load tim
 | | |
 | --- | --- |
 | Context window | `context_window` from the catalog, else 128K |
-| Max output | `max_tokens` from the catalog, else 8K |
+| Max output | `max_tokens` from the catalog (100K for most models), never a global cap |
+
+### Output budget
+
+Thinking tokens are billed against `max_tokens`, so a budget that is too small comes back as
+`finish_reason=length` with an empty body, and a global ceiling silently truncates long answers.
+The budget therefore comes from the catalog (`max_tokens`, 100K for most models), with a 2048
+floor for explicitly small requests. If a response still ends with `length` and an empty body
+while thinking is non-empty, the non-streaming path retries once at 8192 and then reports an
+actionable error instead of an empty message.
+
+Measured on the live gateway over a fixed five-prompt set (short, long, reasoning, tool call,
+and a deliberately tiny 256-token budget): the old global 16384 cap answered 4/5, the catalog
+budget with the floor answered 5/5, and output tokens stayed within noise (2.5K-3.7K across
+repeats). Twelve requests at a 100K budget produced no risk-control block, so the old cap was
+not buying anything.
 | Input | text and images (OpenAI multimodal `content` arrays) |
 | Cost | zero — the gateway bills in points, not USD per token |
 | Thinking | `raccoon_thinking`, mapped from pi's thinking level (see below) |
@@ -140,7 +155,8 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_ACCESS_TOKEN` | use a token directly instead of `/login`; also the fallback when no credential is stored |
 | `XHX_ORIGIN` | point the extension at a mirror or a local mock (default `https://xiaohuanxiong.com`) |
 | `XHX_LOGIN_TIMEOUT_MS` | how long the loopback login waits for the browser before offering a paste (default 300000) |
-| `XHX_MAX_TOKENS` | output reservation sent with each request (default 16384; the catalog allows 100000) |
+| `XHX_MAX_TOKENS` | override the output budget; unset means the catalog's `max_tokens` |
+| `XHX_BUDGET_MODE` | `escalate` (default), `floor`, `catalog`, or `baseline` — see [Output budget](#output-budget) |
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | value for the `X-Org-Code` header the official client sends (default empty) |
 | `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |

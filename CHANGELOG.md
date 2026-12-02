@@ -10,6 +10,18 @@
 - Explain the idle-connection case in the error text and in the README: a non-streaming request
   is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
+## [0.4.4] - 2026-12-02
+
+- Take the output budget from the catalog instead of a global 16384 cap. The cap silently
+  truncated long answers and threw away 84% of the model's output budget; twelve live requests
+  at 100K produced no risk-control block, so it was not buying anything.
+- Add a 2048 floor for explicitly small budgets. Thinking tokens are billed against
+  `max_tokens`, so a 256-token request came back as `finish_reason=length` with an empty body.
+  Measured over a fixed five-prompt set: 4/5 before, 5/5 after, output tokens within noise.
+- Retry once at 8192 when a non-streaming answer ends with `length`, an empty body and
+  non-empty thinking, then report an actionable error instead of an empty message.
+- `XHX_BUDGET_MODE` selects the policy (`escalate` default, `floor`, `catalog`, `baseline`).
+
 ## [0.4.3] - 2026-12-02
 
 - Stream again. `/llm/v2/chat/completions` with `stream: true` answers real SSE frames, so text,
