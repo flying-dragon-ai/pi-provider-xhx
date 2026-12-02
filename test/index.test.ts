@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { claimDailyGrant, fetchBalance, fetchEntitlement } from "../src/api.ts";
+import { claimDailyGrant, fetchBalance, fetchDailyGrantState, fetchEntitlement } from "../src/api.ts";
 import { bindDevice, heartbeatDevice } from "../src/device.ts";
 import xhxExtension from "../src/index.ts";
 import { FALLBACK_MODELS } from "../src/models.ts";
@@ -94,6 +94,32 @@ describe("device binding", () => {
 	it("skips the heartbeat when the account was never bound", async () => {
 		expect(await heartbeatDevice(mock.validAccessToken(), "never-bound-user")).toBe(false);
 	});
+describe("daily grant ledger", () => {
+	it("reports today's grant from the ledger", async () => {
+		const state = await fetchDailyGrantState(mock.validAccessToken());
+		expect(state).toEqual({ today: true, ever: true });
+		const request = mock.requests.find((r) => r.path.endsWith("/bills"));
+		expect(request?.path).toBe("/api/web/points/v1/bills");
+	});
+
+	it("distinguishes an account that never received a daily grant", async () => {
+		await mock.close();
+		mock = await startMockUpstream({
+			bills: [{ biz_type: "reward_grant", grant_at: "2026-01-01T00:00:00+08:00", points: 100 }],
+		});
+		process.env.XHX_ORIGIN = mock.origin;
+		expect(await fetchDailyGrantState(mock.validAccessToken())).toEqual({ today: false, ever: false });
+	});
+
+	it("reports a past grant as not yet granted today", async () => {
+		await mock.close();
+		mock = await startMockUpstream({
+			bills: [{ biz_type: "daily_grant", grant_at: "2026-01-01T00:21:00+08:00", points: 300 }],
+		});
+		process.env.XHX_ORIGIN = mock.origin;
+		expect(await fetchDailyGrantState(mock.validAccessToken())).toEqual({ today: false, ever: true });
+	});
+});
 });
 
 describe("extension factory", () => {

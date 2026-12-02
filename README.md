@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-94%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-97%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -149,7 +149,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | --- | --- |
 | `/xhx` | provider, origin, chat/catalog endpoints, auth source, token tail, model count, points balance |
 | `/xhx-balance` | `points/v1/balance` |
-| `/xhx-checkin` | triggers the daily points grant (`office/v3/setting_info`) |
+| `/xhx-checkin` | triggers the daily grant, then reports the outcome from the `points/v1/bills` ledger |
 | `/xhx-bind` | binds this machine as a trusted device (`auth/v1/devices_current_bind`) |
 | `/xhx-models` | lists the registered models |
 

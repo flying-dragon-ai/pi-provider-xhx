@@ -5,7 +5,7 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { claimDailyGrant, fetchBalance } from "./api.ts";
+import { claimDailyGrant, fetchBalance, fetchDailyGrantState } from "./api.ts";
 import { bindDevice, boundDeviceId } from "./device.ts";
 import { PROVIDER_ID, PROVIDER_NAME, llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { jwtUserId, tokenTail } from "./jwt.ts";
@@ -78,9 +78,19 @@ export function registerCommands(pi: ExtensionAPI): void {
 			const token = await accessToken(ctx);
 			if (!requireToken(ctx, token)) return;
 			try {
-				const grant = await claimDailyGrant(token);
-				const detail = grant.popups.length > 0 ? `（${grant.popups.length} 条发放提示）` : "";
-				ctx.ui.notify(`每日积分已触发${detail}`, "info");
+				// The grant call is an idempotent no-op; the ledger decides what to report.
+				await claimDailyGrant(token);
+				const state = await fetchDailyGrantState(token);
+				if (state.today) {
+					ctx.ui.notify("今日积分已到账", "info");
+				} else if (state.ever) {
+					ctx.ui.notify("今日积分尚未发放（上游按天发放，时点不固定，稍后再试）", "warning");
+				} else {
+					ctx.ui.notify(
+						"该账号没有每日积分资格：上游未开通，或可信设备未绑定（先运行 /xhx-bind）",
+						"warning",
+					);
+				}
 			} catch (error) {
 				ctx.ui.notify(`签到失败：${error instanceof Error ? error.message : String(error)}`, "error");
 			}

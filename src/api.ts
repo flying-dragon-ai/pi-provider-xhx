@@ -119,3 +119,35 @@ export async function claimDailyGrant(accessToken: string): Promise<DailyGrant> 
 		toast: data.point_grant_toast ?? null,
 	};
 }
+
+export interface DailyGrantState {
+	/** A `daily_grant` landed today (Asia/Shanghai). */
+	today: boolean;
+	/** The account has ever received one; false means it has no daily-grant eligibility. */
+	ever: boolean;
+}
+
+/**
+ * `GET {points_base}/bills?paging.limit=100&type=income` — the ledger.
+ *
+ * The grant endpoint is an idempotent no-op that answers `code: 0` whether or not
+ * anything was granted, so "did the points arrive" can only be answered here.
+ * `type=income` matters: `type=all` returns the last 100 rows of any kind, which
+ * a busy account fills within a day and then hides the morning's grant.
+ */
+export async function fetchDailyGrantState(accessToken: string): Promise<DailyGrantState> {
+	const body = await request(`${pointsBase()}/bills?paging.limit=100&type=income`, accessToken);
+	const data = asRecord(body.data);
+	const items = Array.isArray(data.items) ? data.items : [];
+	const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+	let ever = false;
+	let grantedToday = false;
+	for (const raw of items) {
+		const item = asRecord(raw);
+		if (item.biz_type !== "daily_grant") continue;
+		ever = true;
+		const at = typeof item.grant_at === "string" ? item.grant_at : typeof item.created_at === "string" ? item.created_at : "";
+		if (at.slice(0, 10) === today) grantedToday = true;
+	}
+	return { today: grantedToday, ever };
+}

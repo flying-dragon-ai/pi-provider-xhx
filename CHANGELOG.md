@@ -10,6 +10,16 @@
 - Explain the idle-connection case in the error text and in the README: a non-streaming request
   is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
+## [1.0.1] - 2026-12-02
+
+- `/xhx-checkin` now reports what actually happened. The grant endpoint is an idempotent no-op
+  that answers `code: 0` whether or not anything was granted, so the old "每日积分已触发" was
+  unfounded. The command reads `points/v1/bills?type=income` and distinguishes three states:
+  granted today, not granted yet today, and no daily-grant eligibility at all (unbound device or
+  the upstream never enabled it).
+- `type=income` rather than `type=all`: the ledger returns the last 100 rows of any kind, which a
+  busy account fills within a day and then hides the morning's grant.
+
 ## [1.0.0] - 2026-12-02
 
 First stable release. The provider speaks the gateway the way the official desktop client does:

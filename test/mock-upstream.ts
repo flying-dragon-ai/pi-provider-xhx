@@ -36,6 +36,8 @@ export interface MockOptions {
 	chatResponse?: unknown;
 	/** Delay a successful or overridden completion response. */
 	chatDelayMs?: number;
+	/** Ledger rows returned by the bills endpoint. */
+	bills?: unknown[];
 	/** Answer the device-bind endpoint with the already-bound code. */
 	bindAlreadyBound?: boolean;
 	/** Reject max_tokens outside this range with the platform's 400 body. */
@@ -235,6 +237,24 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 				sendJson(res, 200, {
 					code: 0,
 					data: { device_id: "dev-heartbeat", trusted_device: true, last_seen_at: new Date().toISOString() },
+				});
+				return;
+			}
+
+			if (path === "/api/web/points/v1/bills") {
+				if (!authorized) {
+					sendJson(res, 401, { code: 401, message: "unauthorized" });
+					return;
+				}
+				const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+				sendJson(res, 200, {
+					code: 0,
+					data: {
+						items: options.bills ?? [
+							{ biz_type: "daily_grant", grant_at: `${today}T00:21:00+08:00`, points: 300 },
+							{ biz_type: "reward_grant", grant_at: "2026-01-01T00:00:00+08:00", points: 100 },
+						],
+					},
 				});
 				return;
 			}
