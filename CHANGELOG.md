@@ -10,6 +10,25 @@
 - Explain the idle-connection case in the error text and in the README: a non-streaming request
   is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
+## [1.0.0] - 2026-12-02
+
+First stable release. The provider speaks the gateway the way the official desktop client does:
+
+- **Streaming** — `/llm/v2/chat/completions` with `stream: true`, forwarded token by token;
+  `/llm/v1/chat/completions` non-streaming as the fallback when v2 refuses.
+- **Official identity** — the `x-client-*` header set on every request, plus a trusted-device
+  binding (`/xhx-bind`) and a session-start heartbeat, which is what the daily points grant is
+  tied to.
+- **Output budget** — the catalog's `max_tokens` (100K for most models) with a 2048 floor, one
+  8192 escalation when thinking eats the budget, and the platform's own 400 range parsed and
+  applied when a value is refused.
+- **Readable failures** — transport errors carry their `cause` chain, timeouts name their budget,
+  and business errors returned with HTTP 200 are rejected instead of becoming empty answers.
+- **Commands** — `/xhx`, `/xhx-balance`, `/xhx-checkin`, `/xhx-bind`, `/xhx-models`.
+
+Removed the benchmark-only `XHX_BUDGET_MODE` switch and the experiment notes; `XHX_MAX_TOKENS`
+covers the same ground.
+
 ## [0.4.7] - 2026-12-02
 
 - Heartbeat the bound device on every session start

@@ -33,7 +33,7 @@ import {
 import { describeError } from "./errors.ts";
 
 /** Headers the official client sends on every request. */
-export function identityHeaders(overrides: Record<string, string> = {}): Record<string, string> {
+function identityHeaders(overrides: Record<string, string> = {}): Record<string, string> {
 	return {
 		"x-client-name": CLIENT_NAME,
 		"x-client-platform": CLIENT_PLATFORM,
@@ -94,7 +94,7 @@ function saveStore(store: DeviceStore): void {
  * UUID on every call looks like the same account claiming endless new devices,
  * which is exactly the pattern the risk control watches for.
  */
-export function clientDeviceIdFor(userId: string): string {
+function clientDeviceIdFor(userId: string): string {
 	const store = loadStore();
 	const existing = store[userId]?.clientDeviceId;
 	if (typeof existing === "string" && existing !== "") return existing;

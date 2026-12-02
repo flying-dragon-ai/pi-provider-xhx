@@ -163,7 +163,6 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_ORIGIN` | point the extension at a mirror or a local mock (default `https://xiaohuanxiong.com`) |
 | `XHX_LOGIN_TIMEOUT_MS` | how long the loopback login waits for the browser before offering a paste (default 300000) |
 | `XHX_MAX_TOKENS` | explicit output budget; wins over the catalog value in every mode. If the platform refuses it, the accepted range is read from the 400 body and the request is retried once inside it |
-| `XHX_BUDGET_MODE` | `escalate` (default), `floor`, `catalog`, or `baseline` — see [Output budget](#output-budget) |
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | value for the `X-Org-Code` header the official client sends (default empty) |
 
@@ -249,11 +248,14 @@ The non-streaming response is validated before any content event is emitted. HTT
 ```bash
 npm install
 npm run typecheck
-npm test          # 68 tests against a mock gateway
+npm test          # 94 tests against a mock gateway
 npm run build     # esbuild -> dist/index.js
 ```
 
-`test/mock-upstream.ts` implements the gateway's endpoints with the documented response shapes: the `{code,message,data}` envelope, the `categories[].models[]` catalog, and non-streaming OpenAI completions carrying `reasoning_content`, tool calls, and usage.
+`test/mock-upstream.ts` implements the gateway's endpoints with the documented response shapes: the `{code,message,data}` envelope, the `categories[].models[]` catalog, SSE and non-streaming completions carrying `reasoning_content`, tool calls and usage, the device bind/heartbeat endpoints, and the platform's `max_tokens` range rejection.
+
+`bench/budget-bench.mjs` runs a fixed five-prompt set against the live gateway and reports
+answer completeness plus token cost; it is a development tool and is not part of the package.
 
 To drive a real `pi` process against it:
 

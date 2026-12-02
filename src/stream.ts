@@ -606,23 +606,16 @@ function closeBlocks(state: StreamState, stream: AssistantMessageEventStream): v
  * (`model.maxTokens`), never from a constant; the floor only exists to keep an
  * explicitly small budget from starving the answer.
  *
- * `XHX_BUDGET_MODE` selects a policy for the benchmark; the shipped default is
- * the one that wins there.
+ * `XHX_MAX_TOKENS` overrides the catalog value; the platform's own 400 range
+ * corrects it when the value is refused.
  */
 const MIN_OUTPUT_TOKENS = 2048;
 const ESCALATED_OUTPUT_TOKENS = 8192;
 
-type BudgetMode = "baseline" | "catalog" | "floor" | "escalate";
-
-function budgetMode(env?: Record<string, string>): BudgetMode {
-	const raw = (env?.XHX_BUDGET_MODE ?? process.env.XHX_BUDGET_MODE)?.trim();
-	return raw === "baseline" || raw === "catalog" || raw === "floor" ? raw : "escalate";
-}
 
 function outputBudget(
 	model: Model<Api>,
 	options: SimpleStreamOptions | undefined,
-	mode: BudgetMode,
 ): number {
 	// An explicit XHX_MAX_TOKENS wins over both the request and the catalog: it is
 	// the operator's own choice, and the 400-range clamp below corrects it if the
@@ -630,8 +623,6 @@ function outputBudget(
 	const override = envInt(options?.env, "XHX_MAX_TOKENS");
 	const requested = Math.trunc(options?.maxTokens ?? model.maxTokens);
 	const base = override ?? (requested > 0 ? requested : model.maxTokens);
-	if (mode === "baseline") return Math.min(base, override ?? 16_384);
-	if (mode === "catalog") return base;
 	return Math.max(base, MIN_OUTPUT_TOKENS);
 }
 
@@ -748,7 +739,6 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
 async function runStreaming(
 	ctx: AttemptContext,
 	body: Record<string, unknown>,
-	mode: BudgetMode,
 ): Promise<boolean> {
 	const response = await send(ctx, body, ctx.streamUrl);
 	if (!response.ok) await budgetRangeFailure(response);
@@ -836,7 +826,7 @@ async function runStreaming(
 	const thinking = thinkingValue(ctx.model, ctx.options?.reasoning);
 	if (thinking) state.output.providerThinkingLevel = thinking;
 	state.output.stopReason = state.toolBlocks.size > 0 ? "toolUse" : finishStopReason(state.finishReason);
-	if (mode === "escalate" && reasoningExhausted(state.output, state.output.stopReason)) {
+	if (reasoningExhausted(state.output, state.output.stopReason)) {
 		throw new Error(
 			`模型把 max_tokens（${String(body.max_tokens)}）全用于思考、正文为空（finish_reason=length）。提高 XHX_MAX_TOKENS 后重试，或换一个非思考型模型。`,
 		);
@@ -961,8 +951,7 @@ export function streamXhx(
 				fetchImpl: options?.fetch ?? globalThis.fetch,
 			};
 
-			const mode = budgetMode(options?.env);
-			let budget = outputBudget(model, options, mode);
+			let budget = outputBudget(model, options);
 			let escalated = false;
 			let clamped = false;
 
@@ -972,7 +961,6 @@ export function streamXhx(
 						const streamed = await runStreaming(
 							ctx,
 							buildBody(model, context, options, true, budget),
-							mode,
 						);
 						if (streamed) return;
 					}
@@ -980,7 +968,7 @@ export function streamXhx(
 					const retry = await runNonStreaming(
 						ctx,
 						buildBody(model, context, options, false, budget),
-						mode === "escalate" && !escalated,
+						!escalated,
 						budget,
 					);
 					if (retry === undefined) return;

@@ -571,15 +571,15 @@ describe("streamXhx", () => {
 		expect(JSON.parse(request?.body ?? "{}").max_tokens).toBe(100_000);
 	});
 
-	it("keeps the old 16384 cap only when the baseline policy is selected", async () => {
-		process.env.XHX_BUDGET_MODE = "baseline";
+	it("lets XHX_MAX_TOKENS cap the budget below the catalog value", async () => {
+		process.env.XHX_MAX_TOKENS = "16384";
 		try {
 			const big = model({ maxTokens: 100_000 });
 			await collect(streamXhx(big, userContext, { apiKey: mock.validAccessToken() }));
 			const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
 			expect(JSON.parse(request?.body ?? "{}").max_tokens).toBe(16_384);
 		} finally {
-			delete process.env.XHX_BUDGET_MODE;
+			delete process.env.XHX_MAX_TOKENS;
 		}
 	});
 
