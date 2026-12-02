@@ -9,9 +9,11 @@
 import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { RefreshModelsContext } from "@earendil-works/pi-ai";
 import { getApiKey, loginXhx, refreshXhx } from "./auth.ts";
+import { heartbeatDevice } from "./device.ts";
 import { fetchCatalog, toModelConfigs } from "./catalog.ts";
 import { registerCommands } from "./commands.ts";
 import { PROVIDER_ID, PROVIDER_NAME, USER_AGENT, llmBase } from "./constants.ts";
+import { jwtUserId } from "./jwt.ts";
 import { FALLBACK_MODELS } from "./models.ts";
 import { streamXhx } from "./stream.ts";
 
@@ -73,6 +75,16 @@ export default function xhxExtension(pi: ExtensionAPI): void {
 	pi.on("session_start", (_event, ctx) => {
 		void ctx.modelRegistry
 			.refresh({ allowNetwork: true, providers: [PROVIDER_ID], signal: AbortSignal.timeout(8_000) })
+			.catch(() => {});
+
+		// Keep the bound device marked online, the way the official client does.
+		void ctx.modelRegistry
+			.getApiKeyForProvider(PROVIDER_ID)
+			.then((token) => {
+				const userId = token ? jwtUserId(token) : "";
+				if (token && userId) return heartbeatDevice(token, userId);
+				return false;
+			})
 			.catch(() => {});
 	});
 

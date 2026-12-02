@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { claimDailyGrant, fetchBalance, fetchEntitlement } from "../src/api.ts";
-import { bindDevice } from "../src/device.ts";
+import { bindDevice, heartbeatDevice } from "../src/device.ts";
 import xhxExtension from "../src/index.ts";
 import { FALLBACK_MODELS } from "../src/models.ts";
 import { startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
@@ -82,6 +82,18 @@ describe("device binding", () => {
 		expect(result.alreadyBound).toBe(true);
 	});
 });
+	it("heartbeats the bound device with its client device id", async () => {
+		await bindDevice(mock.validAccessToken(), "7591340");
+		const ok = await heartbeatDevice(mock.validAccessToken(), "7591340");
+		expect(ok).toBe(true);
+		const request = mock.requests.find((r) => r.path.endsWith("/devices_current_heartbeat"));
+		expect(request?.headers["x-client-device-id"]).toBeTruthy();
+		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
+	});
+
+	it("skips the heartbeat when the account was never bound", async () => {
+		expect(await heartbeatDevice(mock.validAccessToken(), "never-bound-user")).toBe(false);
+	});
 });
 
 describe("extension factory", () => {

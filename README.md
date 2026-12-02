@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-92%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-94%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -181,6 +181,12 @@ x-client-channel:  official
 The gateway's risk control separates official traffic from everything else by these headers; a
 browser user agent alone is not enough. `/xhx-bind` additionally registers this machine as a
 trusted device through `auth/v1/devices_current_bind`, which is what the daily points grant is
+
+The `client_device_id` is the session's device identity: it is generated once per account, stored
+in `~/.pi/agent/xhx-device.json`, and reused for both the bind and the heartbeat. Changing it
+mid-session makes the gateway answer `device_session_mismatch` and mark the device `suspicious`;
+the heartbeat detects `device_bind_required` and re-binds with the stored id to recover. A
+heartbeat runs on every session start so the device stays marked online.
 tied to — an unbound account never receives it. The client device id is generated once per
 account and reused, because claiming a new device on every call is exactly the pattern the risk
 control watches for. State lives in `~/.pi/agent/xhx-device.json`.

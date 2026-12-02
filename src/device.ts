@@ -21,7 +21,15 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { CLIENT_CHANNEL, CLIENT_NAME, CLIENT_PLATFORM, CLIENT_VERSION, DEVICE_BIND_PATH, authBase } from "./constants.ts";
+import {
+	CLIENT_CHANNEL,
+	CLIENT_NAME,
+	CLIENT_PLATFORM,
+	CLIENT_VERSION,
+	DEVICE_BIND_PATH,
+	DEVICE_HEARTBEAT_PATH,
+	authBase,
+} from "./constants.ts";
 import { describeError } from "./errors.ts";
 
 /** Headers the official client sends on every request. */
@@ -101,6 +109,29 @@ export interface BindResult {
 	alreadyBound: boolean;
 }
 
+
+/** Read the server-assigned device id from `user_info` (used when bind answers "already bound"). */
+async function fetchUserDeviceId(token: string): Promise<string> {
+	try {
+		const response = await fetch(`${authBase()}/user_info`, {
+			headers: { ...identityHeaders(), Accept: "application/json", Authorization: `Bearer ${token}` },
+		});
+		if (!response.ok) return "";
+		const payload: unknown = await response.json();
+		const data =
+			payload && typeof payload === "object" && !Array.isArray(payload)
+				? ((payload as Record<string, unknown>).data as Record<string, unknown> | undefined)
+				: undefined;
+		const trusted =
+			data && typeof data.trusted_device === "object" && data.trusted_device !== null
+				? (data.trusted_device as Record<string, unknown>)
+				: undefined;
+		const id = trusted?.device_id;
+		return typeof id === "string" ? id.trim() : "";
+	} catch {
+		return "";
+	}
+}
 /** `POST {auth_base}/devices_current_bind` — idempotent. */
 export async function bindDevice(token: string, userId: string): Promise<BindResult> {
 	const clientDeviceId = clientDeviceIdFor(userId);
@@ -159,20 +190,63 @@ export async function bindDevice(token: string, userId: string): Promise<BindRes
 	if (deviceId === "" && !alreadyBound) {
 		throw new Error(`绑定可信设备失败：上游没有返回 device_id（${raw.slice(0, 200)}）`);
 	}
+	// The bind endpoint answers "already bound" without a device id; ask user_info
+	// so the local record matches the server instead of staying empty.
+	const resolvedDeviceId = deviceId !== "" ? deviceId : await fetchUserDeviceId(token);
 
 	const store = loadStore();
 	store[userId] = {
 		clientDeviceId,
-		...(deviceId !== "" ? { deviceId } : {}),
+		...(resolvedDeviceId !== "" ? { deviceId: resolvedDeviceId } : {}),
 		boundAt: new Date().toISOString(),
 	};
 	saveStore(store);
 
-	return { deviceId, alreadyBound };
+	return { deviceId: resolvedDeviceId, alreadyBound };
 }
 
 /** The device id the server assigned, if this account has been bound before. */
 export function boundDeviceId(userId: string): string | undefined {
 	const record = loadStore()[userId];
 	return typeof record?.deviceId === "string" && record.deviceId !== "" ? record.deviceId : undefined;
+}
+
+/**
+ * `POST {auth_base}/devices_current_heartbeat` — keeps the bound device marked
+ * online. The official client sends it periodically; without it the gateway can
+ * treat the device as offline. An empty body is enough.
+ */
+export async function heartbeatDevice(token: string, userId: string): Promise<boolean> {
+	const record = loadStore()[userId];
+	if (!record?.clientDeviceId) return false;
+	try {
+		const send = () =>
+			fetch(`${authBase()}${DEVICE_HEARTBEAT_PATH}`, {
+				method: "POST",
+				headers: {
+					...identityHeaders({
+						"x-client-platform": "desktop-windows",
+						"x-client-device-id": record.clientDeviceId,
+					}),
+					"Content-Type": "application/json",
+					Accept: "application/json",
+					Authorization: `Bearer ${token}`,
+				},
+				body: "{}",
+			});
+
+		const response = await send();
+		if (response.ok) return true;
+
+		// `device_bind_required` means the session lost its binding (a different
+		// client_device_id was used at some point). Re-binding with the stored id
+		// restores it; the id itself must never change.
+		const text = await response.text();
+		if (!text.includes("device_bind_required")) return false;
+		await bindDevice(token, userId);
+		const retry = await send();
+		return retry.ok;
+	} catch {
+		return false;
+	}
 }

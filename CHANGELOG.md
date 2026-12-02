@@ -10,6 +10,16 @@
 - Explain the idle-connection case in the error text and in the README: a non-streaming request
   is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
+## [0.4.7] - 2026-12-02
+
+- Heartbeat the bound device on every session start
+  (`auth/v1/devices_current_heartbeat`), the way the official client keeps it marked online.
+- Recover from `device_bind_required` by re-binding with the stored `client_device_id`. The id is
+  the session's device identity: changing it makes the gateway answer `device_session_mismatch`
+  and mark the device `suspicious`, which is what happened while probing the endpoint by hand.
+- `/xhx-bind` now recovers the server-assigned device id from `user_info` when the bind endpoint
+  answers "already bound", so the local record matches the server instead of staying empty.
+
 ## [0.4.6] - 2026-12-02
 
 - Send the official desktop client's identity headers (`x-client-name`, `x-client-platform`,

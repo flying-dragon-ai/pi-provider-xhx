@@ -227,6 +227,18 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 				return;
 			}
 
+			if (path === "/api/web/auth/v1/devices_current_heartbeat") {
+				if (!authorized) {
+					sendJson(res, 401, { code: 200001, message: "authorization_empty_error" });
+					return;
+				}
+				sendJson(res, 200, {
+					code: 0,
+					data: { device_id: "dev-heartbeat", trusted_device: true, last_seen_at: new Date().toISOString() },
+				});
+				return;
+			}
+
 			if (path === "/api/web/office/v3/setting_info") {
 				if (!authorized) {
 					sendJson(res, 401, { code: 401, message: "unauthorized" });
