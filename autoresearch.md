@@ -70,3 +70,36 @@ per iteration.
   JWT+device path adding ~0.39 ms to a turn whose remaining cost is ~0.19 ms.
   `statSync` costs the same as `readFileSync` on this host (0.21 ms), so an
   mtime guard buys nothing — the fix is an in-memory cache invalidated on write.
+
+### Results
+
+| Experiment | turn_ms (40 chunks) | Verdict |
+| --- | --- | --- |
+| baseline | 0.429 ms | — |
+| cache the parsed device store | **0.122 ms** | keep (−72%) |
+| memoise `storePath()` + hoist `resolveOrigin` | 0.109 ms | reverted — sub-resolution, adds state for nothing |
+| SSE async generator → callback | 0.110 ms | reverted — no difference at 800 chunks |
+
+Long-answer case (800 chunks): 2.015 ms → 1.736 ms (−14%). The fixed per-turn
+cost is what the cache removed; the per-event cost dominates a long answer and
+is mostly `JSON.parse` (0.67 µs of the 1.95 µs per frame), which is inherent.
+
+### Dead ends
+
+- **`statSync` mtime guard** — same 0.21 ms syscall cost as `readFileSync` on
+  this host, so it would not have helped.
+- **Async generator → callback** — the micro-bench claimed 0.18 µs/frame, the
+  real loop showed no difference at 800 chunks. V8 optimises the generator well;
+  the micro-bench measured a simpler generator than the real one.
+- **`/\r$/` regex → charCode check** — 0.023 µs/frame, below resolution.
+- **`AbortSignal.timeout` accumulation** — checked with
+  `process.getActiveResourcesInfo()`: 200 turns leave 0 live timers. Not a leak.
+
+### Remaining
+
+- Per-event cost is dominated by `JSON.parse`, which cannot be avoided.
+- The 400 ms `XHX_MIN_INTERVAL_MS` throttle is deliberate risk-control spacing,
+  not a performance bug; it only bites on back-to-back requests (the v1
+  fallback).
+- `refreshModels` (catalog fetch + parse + map) is 0.31 ms against a local mock —
+  one-shot per session, not worth optimising.

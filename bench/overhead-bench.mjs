@@ -16,6 +16,7 @@
 
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -41,10 +42,17 @@ process.env.XHX_MIN_INTERVAL_MS = "0";
  * Seed a device store so the header builder takes its real path. Without a
  * bound record the lookup short-circuits and the bench measures a cheaper turn
  * than production runs.
+ *
+ * The store is seeded under a throwaway HOME rather than through
+ * `XHX_DEVICE_STORE`, so the path resolution runs the same branch production
+ * runs (env unset → `join(homedir(), …)`) without touching the real store.
  */
 const BENCH_USER = "pu-01a1eee6-1984-7528-9031-30f0d900cfc9";
-const storePath = path.join(root, "bench", ".device-store.json");
-process.env.XHX_DEVICE_STORE = storePath;
+const benchHome = fs.mkdtempSync(path.join(os.tmpdir(), "xhx-bench-"));
+process.env.USERPROFILE = benchHome;
+process.env.HOME = benchHome;
+delete process.env.XHX_DEVICE_STORE;
+const storePath = path.join(benchHome, ".pi", "agent", "xhx-device.json");
 fs.mkdirSync(path.dirname(storePath), { recursive: true });
 fs.writeFileSync(
 	storePath,

@@ -74,19 +74,43 @@ function storePath(): string {
 	return process.env.XHX_DEVICE_STORE?.trim() || join(homedir(), ".pi", "agent", "xhx-device.json");
 }
 
+/**
+ * The parsed store, kept in memory.
+ *
+ * `loadStore` used to re-read and re-parse the file on every call, and the
+ * header builder calls it once per turn: measured 0.21 ms of blocking I/O per
+ * turn on this host, more than the rest of the turn's work combined. The file
+ * only changes through `saveStore`, so the cache is refreshed there.
+ *
+ * Keyed by path so a changed `XHX_DEVICE_STORE` (the test suite does this)
+ * reloads instead of serving the previous file's contents. An edit made outside
+ * this process is not picked up until restart — the store is this extension's
+ * own state, and a restart is the honest way to change it.
+ */
+let cachedPath: string | undefined;
+let cachedStore: DeviceStore | undefined;
+
 function loadStore(): DeviceStore {
+	const path = storePath();
+	if (cachedStore !== undefined && cachedPath === path) return cachedStore;
+	let store: DeviceStore = {};
 	try {
-		const parsed: unknown = JSON.parse(readFileSync(storePath(), "utf8"));
-		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as DeviceStore) : {};
+		const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) store = parsed as DeviceStore;
 	} catch {
-		return {};
+		store = {};
 	}
+	cachedPath = path;
+	cachedStore = store;
+	return store;
 }
 
 function saveStore(store: DeviceStore): void {
 	const path = storePath();
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+	cachedPath = path;
+	cachedStore = store;
 }
 
 /**
@@ -102,6 +126,18 @@ function clientDeviceIdFor(userId: string): string {
 	store[userId] = { ...store[userId], clientDeviceId: created };
 	saveStore(store);
 	return created;
+}
+
+/**
+ * Test seam: forget the cached store so the next read hits the file.
+ *
+ * The cache is only refreshed by `saveStore`, so a test that writes the file
+ * directly has to say so — otherwise it reads whatever the previous test left
+ * in memory.
+ */
+export function resetDeviceStore(): void {
+	cachedPath = undefined;
+	cachedStore = undefined;
 }
 
 export interface BindResult {

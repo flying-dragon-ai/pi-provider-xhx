@@ -1,7 +1,8 @@
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai/compat";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { resetDeviceStore } from "../src/device.ts";
 import { resetRestrictions, resetStreamingVerdict, streamXhx, toOpenAIMessages } from "../src/stream.ts";
 import { startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
 
@@ -10,6 +11,10 @@ let mock: MockUpstream;
 beforeEach(async () => {
 	resetStreamingVerdict();
 	resetRestrictions();
+	// Every test starts with no bound device: the store is cached in memory, so
+	// a leftover file from an earlier run would otherwise leak into the next one.
+	rmSync(process.env.XHX_DEVICE_STORE ?? "", { force: true });
+	resetDeviceStore();
 	mock = await startMockUpstream();
 	process.env.XHX_ORIGIN = mock.origin;
 });
@@ -256,6 +261,7 @@ describe("streamXhx", () => {
 		const store = process.env.XHX_DEVICE_STORE;
 		expect(store).toBeTruthy();
 		writeFileSync(store!, JSON.stringify({ "7591340": { clientDeviceId: "device-under-test" } }));
+		resetDeviceStore();
 
 		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
