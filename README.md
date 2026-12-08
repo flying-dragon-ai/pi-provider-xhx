@@ -293,7 +293,7 @@ What the current test suite and earlier end-to-end runs cover:
 - **The live gateway, streaming, with a real account** — `llm/v2/chat/completions` with `stream: true` answered SSE; through the built extension the first token arrived at 3.5 s and the full answer at 5.0 s across 22 deltas. `llm/v1/chat/completions` with `stream: true` answers `{"status":{"code":9,"message":"invalid upstream stream response"}}`, which is why v1 is only used non-streaming.
 - **The live host without credentials** — `llm/v2/model_catalog` answers 401, `/code/authorize` answers 307, `auth/v1/refresh` answers `code=100002` for a malformed token, and a chat with a bogus token surfaces `401 authorization_verify_error`.
 - **The live gateway through `streamXhx`, 2026-12-08** — one chat turn with the full header set including `x-client-device-id` answered `200` and streamed `ok`; the same request with a deliberately wrong device id also answered `200`, which is why the header is documented as a scoring signal rather than a gate.
-- **The published tarball** — `pi -e npm:pi-provider-xhx --list-models` registers the provider.
+- **The published tarball** — `npm pack pi-provider-xhx@1.0.2` carries the current `dist/index.js`. `pi -e npm:pi-provider-xhx` does **not** load it: the ephemeral install directory holds only the package, so the `@earendil-works/pi-ai` peer is absent and the `utils/*` subpath imports cannot resolve. The provider still lists in that run because the repo checkout is registered separately. Install through `pi install npm:pi-provider-xhx`, which lands in `~/.pi/agent/npm/node_modules` next to the SDK.
 
 ---
 
