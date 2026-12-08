@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-97%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-103%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -165,6 +165,9 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_MAX_TOKENS` | explicit output budget; wins over the catalog value in every mode. If the platform refuses it, the accepted range is read from the 400 body and the request is retried once inside it |
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | value for the `X-Org-Code` header the official client sends (default empty) |
+| `XHX_RESTRICTION_COOLDOWN_MS` | how long a `200109` parks the account locally before the next probe (default 10800000 = 3h; `0` disables) |
+| `XHX_DEVICE_STORE` | path to the device-binding store (default `~/.pi/agent/xhx-device.json`) |
+| `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
 
 ### Official-client identity
 
@@ -180,16 +183,24 @@ x-client-channel:  official
 The gateway's risk control separates official traffic from everything else by these headers; a
 browser user agent alone is not enough. `/xhx-bind` additionally registers this machine as a
 trusted device through `auth/v1/devices_current_bind`, which is what the daily points grant is
+tied to — an unbound account never receives it.
 
 The `client_device_id` is the session's device identity: it is generated once per account, stored
-in `~/.pi/agent/xhx-device.json`, and reused for both the bind and the heartbeat. Changing it
-mid-session makes the gateway answer `device_session_mismatch` and mark the device `suspicious`;
-the heartbeat detects `device_bind_required` and re-binds with the stored id to recover. A
-heartbeat runs on every session start so the device stays marked online.
-tied to — an unbound account never receives it. The client device id is generated once per
-account and reused, because claiming a new device on every call is exactly the pattern the risk
-control watches for. State lives in `~/.pi/agent/xhx-device.json`.
-| `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
+in `~/.pi/agent/xhx-device.json`, and reused for the bind, the heartbeat, and every chat request.
+Changing it mid-session makes the gateway answer `device_session_mismatch` and mark the device
+`suspicious`; the heartbeat detects `device_bind_required` and re-binds with the stored id to
+recover. A heartbeat runs on every session start so the device stays marked online.
+
+Chat requests carry `x-client-device-id` with that same id. Once a device is bound the gateway
+recognises the session by it, so a model call that omits the header reads as "bound device + an
+unknown session calling the model" — the shape the risk control answers with `200108` / `200109`.
+The Coding2API project measured this as the main cause of both codes (2026-11-23): adding the
+header restored a flagged account to `200` with no other change.
+
+It is a scoring signal, not a gate: measured here on 2026-12-08, a deliberately wrong
+`x-client-device-id` still answers `200`, so the gateway never rejects a chat request over this
+header. Sending the bound id is about not looking like an unknown session, not about passing a
+check.
 
 `XHX_ACCESS_TOKEN` is enough to start using the provider without the login flow:
 
@@ -235,6 +246,11 @@ block — so later turns skip the failing path instead of paying a failed round 
 A stream that dies after content has started surfaces as an error rather than silently
 restarting.
 
+A gateway `5xx` (`502`, `503`, `504`, `520`, `524`) is read differently: it says the route failed,
+not that streaming is broken. The turn falls back to v1 once and the streaming verdict is left
+alone, so the next turn still tries v2. The nginx page the gateway returns is reduced to its status
+line — `HTTP 502 Bad Gateway` — instead of being pasted into the transcript.
+
 ## Wire compatibility
 
 Model configs record the classic Chat Completions compatibility flags in `src/compat.ts`: no `store`, no `developer` role, no `reasoning_effort`, `max_tokens` instead of `max_completion_tokens`, and no `stream_options`. The active adapter emits that request shape directly.
@@ -248,7 +264,7 @@ The non-streaming response is validated before any content event is emitted. HTT
 ```bash
 npm install
 npm run typecheck
-npm test          # 94 tests against a mock gateway
+npm test          # 100 tests against a mock gateway
 npm run build     # esbuild -> dist/index.js
 ```
 
@@ -271,11 +287,12 @@ XHX_ORIGIN=http://127.0.0.1:18080 XHX_ACCESS_TOKEN=<token> \
 
 What the current test suite and earlier end-to-end runs cover:
 
-- **82 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
+- **103 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
 - **A real `pi` process against the mock gateway** — text reply, tool-call round trip (pi executed `read` and sent the result back), thinking blocks, and the session-start catalog refresh.
 - **The live gateway with a real account** — `/login xhx` completed through the loopback redirect and stored an IAM JWT; a chat answered `1+1等于2。`; a tool-call round trip read a file and returned its contents; `/xhx-models` listed the seven live catalog models with their upstream descriptions; `points/v1/balance` returned the account's points.
 - **The live gateway, streaming, with a real account** — `llm/v2/chat/completions` with `stream: true` answered SSE; through the built extension the first token arrived at 3.5 s and the full answer at 5.0 s across 22 deltas. `llm/v1/chat/completions` with `stream: true` answers `{"status":{"code":9,"message":"invalid upstream stream response"}}`, which is why v1 is only used non-streaming.
 - **The live host without credentials** — `llm/v2/model_catalog` answers 401, `/code/authorize` answers 307, `auth/v1/refresh` answers `code=100002` for a malformed token, and a chat with a bogus token surfaces `401 authorization_verify_error`.
+- **The live gateway through `streamXhx`, 2026-12-08** — one chat turn with the full header set including `x-client-device-id` answered `200` and streamed `ok`; the same request with a deliberately wrong device id also answered `200`, which is why the header is documented as a scoring signal rather than a gate.
 - **The published tarball** — `pi -e npm:pi-provider-xhx --list-models` registers the provider.
 
 ---
@@ -320,6 +337,16 @@ Empty choices, malformed JSON, and non-zero business codes are surfaced as error
 </details>
 
 <details>
+<summary><b>502 Bad Gateway</b></summary>
+
+The nginx gateway in front of the model service failed to forward the request. It is not a model,
+token, or account problem: the turn already fell back from v2 to v1 and both routes answered `502`.
+pi retries transient failures on its own, so a single occurrence usually clears. A run of them means
+the gateway is down or overloaded — wait a few minutes.
+
+</details>
+
+<details>
 <summary><b>fetch failed</b></summary>
 
 The connection died before the response completed. The error text now carries the real cause after `<-` (`UND_ERR_SOCKET`, `ECONNRESET`, `ETIMEDOUT`, …).
@@ -332,6 +359,23 @@ The usual cause is a local proxy that closes idle connections: a non-streaming r
 <summary><b>429 with code 200108</b></summary>
 
 The gateway has flagged the account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time. Open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction, or sign in with another account.
+
+</details>
+
+<details>
+<summary><b>429 with code 200109</b></summary>
+
+The gateway's risk control has temporarily restricted the account for abnormal usage or
+non-official client access. Unlike `200108`, this one expires by itself and cannot be lifted early.
+Measured by the Coding2API project (2026-12-07): still blocked at 2h33m, recovered by 3h21m.
+
+The extension parks the account locally for 3 hours after a `200109` and fails the turn without
+touching the gateway, because every request inside the window is more flagged traffic. The park is
+keyed by the token, so signing in with another account is not affected; `XHX_RESTRICTION_COOLDOWN_MS`
+changes the duration and `0` turns it off.
+
+The usual cause is a chat request that does not declare the bound device — see
+[Official-client identity](#official-client-identity).
 
 </details>
 

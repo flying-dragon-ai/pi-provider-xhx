@@ -1,13 +1,15 @@
+import { writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai/compat";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import { resetStreamingVerdict, streamXhx, toOpenAIMessages } from "../src/stream.ts";
+import { resetRestrictions, resetStreamingVerdict, streamXhx, toOpenAIMessages } from "../src/stream.ts";
 import { startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
 
 let mock: MockUpstream;
 
 beforeEach(async () => {
 	resetStreamingVerdict();
+	resetRestrictions();
 	mock = await startMockUpstream();
 	process.env.XHX_ORIGIN = mock.origin;
 });
@@ -236,6 +238,42 @@ describe("streamXhx", () => {
 		expect(final?.stopReason).toBe("error");
 		expect(final?.errorMessage).toContain("200108");
 		expect(final?.errorMessage).toContain("问题反馈");
+	});
+
+	it("explains a temporary account restriction", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatMode: "restricted" });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const { final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(final?.stopReason).toBe("error");
+		expect(final?.errorMessage).toContain("200109");
+		expect(final?.errorMessage).toContain("lifts on its own after a few hours");
+		expect(final?.errorMessage).not.toContain("问题反馈");
+	});
+
+	it("declares the bound device on chat requests", async () => {
+		const store = process.env.XHX_DEVICE_STORE;
+		expect(store).toBeTruthy();
+		writeFileSync(store!, JSON.stringify({ "7591340": { clientDeviceId: "device-under-test" } }));
+
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+		expect(request?.headers["x-client-device-id"]).toBe("device-under-test");
+	});
+
+	it("parks the account after a 200109 instead of re-probing", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatMode: "restricted" });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const first = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(first.final?.errorMessage).toContain("200109");
+		const afterFirst = mock.requests.filter((r) => r.path.endsWith("/chat/completions")).length;
+
+		const second = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(second.final?.errorMessage).toContain("本地冷却");
+		expect(mock.requests.filter((r) => r.path.endsWith("/chat/completions")).length).toBe(afterFirst);
 	});
 
 	it("converts cancellation into an aborted result", async () => {
@@ -535,6 +573,46 @@ describe("streamXhx", () => {
 		const after = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
 		expect(after).toHaveLength(3);
 		expect(JSON.parse(after[2]?.body ?? "{}").stream).toBe(false);
+	});
+
+	it("falls back to the v1 route when the gateway answers 502 on the streaming route", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ gatewayStatus: 502, gatewayScope: "v2" });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const { types, final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(types.at(-1)).toBe("done");
+		expect(final?.content).toEqual([
+			{ type: "thinking", thinking: "先想一想", thinkingSignature: "reasoning_content" },
+			{ type: "text", text: "你好，世界" },
+		]);
+		const calls = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+		expect(calls).toHaveLength(2);
+		expect(calls[0]?.path).toContain("/llm/v2/");
+		expect(calls[1]?.path).toContain("/llm/v1/");
+	});
+
+	it("reports a gateway page as a readable status instead of raw HTML", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ gatewayStatus: 502 });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const { types, final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(types.at(-1)).toBe("error");
+		expect(final?.errorMessage).toContain("HTTP 502 Bad Gateway");
+		expect(final?.errorMessage).not.toContain("<html");
+		expect(final?.errorMessage).toContain("上游网关");
+	});
+
+	it("does not remember a gateway failure as a streaming verdict", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ gatewayStatus: 502, gatewayScope: "v2" });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		const calls = mock.requests.filter((r) => r.path.endsWith("/chat/completions"));
+		expect(calls.filter((r) => r.path.includes("/llm/v2/"))).toHaveLength(2);
 	});
 
 	it("reports a stream that dies after content instead of restarting it", async () => {

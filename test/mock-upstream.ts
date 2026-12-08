@@ -27,8 +27,8 @@ export interface MockOptions {
 	/** Access token lifetime in seconds. */
 	tokenTtlSeconds?: number;
 	/** Shape of the chat stream: normal, empty, malformed, unicode, or truncate. */
-	/** Shape of the chat answer: normal, empty, malformed, noisy, unicode, truncate, or blocked. */
-	chatMode?: "normal" | "empty" | "malformed" | "noisy" | "unicode" | "truncate" | "blocked";
+	/** Shape of the chat answer: normal, empty, malformed, noisy, unicode, truncate, blocked, or restricted. */
+	chatMode?: "normal" | "empty" | "malformed" | "noisy" | "unicode" | "truncate" | "blocked" | "restricted";
 	/** Answer a streaming request with the upstream's broken-stream JSON error. */
 	streamBroken?: boolean;
 	/** Return this body instead of the normal successful completion. */
@@ -42,6 +42,10 @@ export interface MockOptions {
 	bindAlreadyBound?: boolean;
 	/** Reject max_tokens outside this range with the platform's 400 body. */
 	maxTokensRange?: { lo: number; hi: number };
+	/** Answer the chat endpoints with an nginx gateway page at this status. */
+	gatewayStatus?: number;
+	/** Which chat route the gateway failure covers; `v2` leaves the v1 fallback working. */
+	gatewayScope?: "v2" | "all";
 	/** Delay between SSE frames, in ms. */
 	frameDelayMs?: number;
 	/** Fixed port for manual end-to-end runs; 0 picks a free one. */
@@ -277,11 +281,31 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 					return;
 				}
 				const parsed = JSON.parse(body || "{}") as Record<string, unknown>;
+				const isV2Route = path === "/api/web/llm/v2/chat/completions";
+				if (options.gatewayStatus !== undefined && (options.gatewayScope !== "v2" || isV2Route)) {
+					const page = `<!DOCTYPE html>\n<html>\n<head><title>${options.gatewayStatus} Bad Gateway</title></head>\n<body>\n<center><h1>${options.gatewayStatus} Bad Gateway</h1></center>\n<hr><center>nginx</center>\n</body>\n</html>\n`;
+					res.writeHead(options.gatewayStatus, {
+						"Content-Type": "text/html",
+						"Content-Length": Buffer.byteLength(page),
+					});
+					res.end(page);
+					return;
+				}
 				if (options.chatMode === "blocked") {
 					sendJson(res, 429, {
 						error: {
 							code: 200108,
 							message: "系统检测到当前账号存在异常调用，模型调用功能已暂时受限。",
+							type: "rate_limit_error",
+						},
+					});
+					return;
+				}
+				if (options.chatMode === "restricted") {
+					sendJson(res, 429, {
+						error: {
+							code: 200109,
+							message: "检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
 							type: "rate_limit_error",
 						},
 					});

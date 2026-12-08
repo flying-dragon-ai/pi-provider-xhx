@@ -71,7 +71,7 @@ interface DeviceRecord {
 type DeviceStore = Record<string, DeviceRecord>;
 
 function storePath(): string {
-	return join(homedir(), ".pi", "agent", "xhx-device.json");
+	return process.env.XHX_DEVICE_STORE?.trim() || join(homedir(), ".pi", "agent", "xhx-device.json");
 }
 
 function loadStore(): DeviceStore {
@@ -209,6 +209,20 @@ export async function bindDevice(token: string, userId: string): Promise<BindRes
 export function boundDeviceId(userId: string): string | undefined {
 	const record = loadStore()[userId];
 	return typeof record?.deviceId === "string" && record.deviceId !== "" ? record.deviceId : undefined;
+}
+
+/**
+ * The `client_device_id` this account bound, if it ever bound one.
+ *
+ * Chat requests must carry it: once a device is bound the gateway recognises the
+ * session by that device, and a model call that does not name it reads as
+ * "bound device + an unknown session calling the model" — the shape the risk
+ * control flags as `200108` / `200109`. Read-only on purpose: minting an id here
+ * would declare a device that was never bound.
+ */
+export function boundClientDeviceId(userId: string): string | undefined {
+	const record = loadStore()[userId];
+	return typeof record?.clientDeviceId === "string" && record.clientDeviceId !== "" ? record.clientDeviceId : undefined;
 }
 
 /**

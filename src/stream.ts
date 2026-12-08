@@ -17,6 +17,7 @@
  * A refusal is remembered for a while so later turns skip the failing path.
  */
 
+import { createHash } from "node:crypto";
 import {
 	type Api,
 	type AssistantMessage,
@@ -36,14 +37,23 @@ import {
 import { parseToolCallArguments } from "@earendil-works/pi-ai/utils/json-parse";
 import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai/utils/transcript";
 import { USER_AGENT, llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
-import { withIdentity } from "./device.ts";
+import { boundClientDeviceId, withIdentity } from "./device.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
+import { jwtUserId } from "./jwt.ts";
 
 function envInt(env: Record<string, string> | undefined, key: string): number | undefined {
 	const raw = (env?.[key] ?? process.env[key])?.trim();
 	const parsed = raw ? Number(raw) : Number.NaN;
 	const integer = Math.trunc(parsed);
 	return Number.isFinite(parsed) && integer > 0 ? integer : undefined;
+}
+
+/** Like `envInt`, but `0` is meaningful: it turns the feature off. */
+function envMs(env: Record<string, string> | undefined, key: string): number | undefined {
+	const raw = (env?.[key] ?? process.env[key])?.trim();
+	if (raw === undefined || raw === "") return undefined;
+	const parsed = Number(raw);
+	return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : undefined;
 }
 
 function minRequestIntervalMs(env?: Record<string, string>): number {
@@ -109,12 +119,23 @@ function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): Abor
  * Header set the official web/desktop client sends on every model call:
  * `Authorization`, `Content-Type`, `X-Org-Code`, `X-Raccoon-Language`, plus the
  * `x-client-*` identity set the official desktop client reports.
+ *
+ * `x-client-device-id` is the part that matters most. Once a device is bound the
+ * gateway recognises the session by that device, so a model call that omits it
+ * reads as "bound device + an unknown session calling the model" — the exact
+ * shape the risk control answers with `200108` / `200109`. Measured by the
+ * Coding2API project (2026-11-23): adding the header restored a flagged account
+ * to `200` without any other change. It is a scoring signal, not a gate — the
+ * gateway accepts any value here (measured 2026-12-08), so this is about not
+ * looking like an unknown session, not about passing a check.
  */
 function clientHeaders(
 	apiKey: string,
 	extra: Record<string, string | null> | undefined,
 	env?: Record<string, string>,
 ): Record<string, string> {
+	const userId = jwtUserId(apiKey);
+	const deviceId = userId === "" ? undefined : boundClientDeviceId(userId);
 	return withIdentity({
 		"Content-Type": "application/json",
 		Accept: "application/json",
@@ -122,6 +143,7 @@ function clientHeaders(
 		"User-Agent": USER_AGENT,
 		"X-Org-Code": (env?.XHX_ORG_CODE ?? process.env.XHX_ORG_CODE)?.trim() ?? "",
 		"X-Raccoon-Language": "zh",
+		...(deviceId === undefined ? {} : { "x-client-device-id": deviceId }),
 		...Object.fromEntries(Object.entries(extra ?? {}).filter(([, value]) => value !== null)),
 	});
 }
@@ -372,8 +394,14 @@ function finishStopReason(reason: string | null | undefined): "stop" | "length" 
 
 function describeFailure(error: unknown, timeoutMs: number): string {
 	const message = describeError(error);
+	if (message.includes("200109")) {
+		return `${message}\n\nThe gateway's risk control has temporarily restricted this account for abnormal usage or non-official client access. The restriction lifts on its own after a few hours and cannot be appealed early. Retrying inside that window only adds flagged traffic — wait it out, or sign in with another account.`;
+	}
 	if (message.includes("200108")) {
 		return `${message}\n\nThe gateway has flagged this account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time: open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction — or sign in with another account.`;
+	}
+	if (GATEWAY_FAILURE_TEXT.test(message)) {
+		return `${message}\n\n上游网关（nginx）在转发请求时失败，不是模型或账号的问题。通常是网关侧的短暂故障，重试即可；连续出现说明网关正在维护或过载，等几分钟再试。`;
 	}
 	if (isTimeoutFailure(message)) {
 		return `${message}\n\n上游在 ${timeoutMs}ms 内没有返回完整响应。可用 XHX_TIMEOUT_MS 调整上限。`;
@@ -442,6 +470,41 @@ export function resetStreamingVerdict(): void {
 	streamingDisabledUntil = 0;
 }
 
+/**
+ * `200109` is an account-level restriction with a measured lifetime: still
+ * blocked at 2h33m, recovered by 3h21m (Coding2API, 2026-12-07). Every request
+ * sent inside that window is more flagged traffic, so the account is parked
+ * locally instead of re-probing the gateway on each turn.
+ *
+ * Keyed by a token fingerprint, not globally: signing in with another account
+ * must not inherit the previous account's cooldown. In memory only — a restart
+ * costs one probe, which is the right trade against a stale on-disk block.
+ */
+const RESTRICTION_TTL_MS = 3 * 60 * 60 * 1000;
+const restrictions = new Map<string, number>();
+
+function restrictionKey(apiKey: string): string {
+	return createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
+}
+
+function restrictionRemainingMs(apiKey: string, env?: Record<string, string>): number {
+	const override = envMs(env, "XHX_RESTRICTION_COOLDOWN_MS");
+	if (override === 0) return 0;
+	const until = restrictions.get(restrictionKey(apiKey));
+	return until === undefined ? 0 : Math.max(0, until - Date.now());
+}
+
+function armRestriction(apiKey: string, env?: Record<string, string>): void {
+	const ttl = envMs(env, "XHX_RESTRICTION_COOLDOWN_MS") ?? RESTRICTION_TTL_MS;
+	if (ttl <= 0) return;
+	restrictions.set(restrictionKey(apiKey), Date.now() + ttl);
+}
+
+/** Test seam: forget every remembered account restriction. */
+export function resetRestrictions(): void {
+	restrictions.clear();
+}
+
 function looksLikeBrokenStream(text: string): boolean {
 	if (/invalid upstream stream response/i.test(text)) return true;
 	try {
@@ -454,9 +517,12 @@ function looksLikeBrokenStream(text: string): boolean {
 	}
 }
 
+/** Business codes the gateway uses to refuse an account, not a request. */
+const RISK_BLOCK_CODES = ["200108", "200109"];
+
 /** True when the frame carries the gateway's risk-control block. */
 function isRiskBlock(code: unknown, detail: string): boolean {
-	return String(code) === "200108" || detail.includes("200108");
+	return RISK_BLOCK_CODES.some((blocked) => String(code) === blocked || detail.includes(blocked));
 }
 
 /** Yield the payload of every `data:` line in an SSE body. */
@@ -652,6 +718,32 @@ function maxTokensRangeFromError(text: string): { lo: number; hi: number } | und
 	return Number.isFinite(lo) && Number.isFinite(hi) && hi > 0 ? { lo, hi } : undefined;
 }
 
+/**
+ * The gateway answers its own failures with an nginx page, not the
+ * `{code,message}` envelope: `<html><head><title>502 Bad Gateway</title>…`.
+ * Six hundred characters of that markup tells the operator nothing, so the page
+ * is reduced to its title and the status keeps its own line.
+ */
+const HTML_TITLE = /<title>([^<]{0,120})<\/title>/i;
+
+function upstreamFailureText(status: number, raw: string): string {
+	const title = HTML_TITLE.exec(raw)?.[1]?.trim();
+	if (title !== undefined && title !== "") {
+		// nginx titles already carry the status: "502 Bad Gateway".
+		return title.startsWith(String(status)) ? `HTTP ${title}` : `HTTP ${status} ${title}`;
+	}
+	const text = raw.trim();
+	return text === "" ? `HTTP ${status}` : `HTTP ${status} ${text.slice(0, 300)}`;
+}
+
+/** Gateway statuses that mean "this route failed", not "this request is wrong". */
+function isGatewayFailure(status: number): boolean {
+	return status === 502 || status === 503 || status === 504 || status === 520 || status === 524;
+}
+
+/** The status line `upstreamFailureText` writes for a gateway page. */
+const GATEWAY_FAILURE_TEXT = /HTTP (?:502|503|504|520|524)\b/;
+
 /** Throw a typed error when a 400 names the accepted max_tokens range. */
 async function budgetRangeFailure(response: Response): Promise<never> {
 	const raw = await response.text();
@@ -659,7 +751,7 @@ async function budgetRangeFailure(response: Response): Promise<never> {
 		const range = maxTokensRangeFromError(raw);
 		if (range) throw new BudgetRangeError(range.lo, range.hi, raw.slice(0, 300));
 	}
-	throw new Error(`${response.status}: ${raw.slice(0, 600)}`);
+	throw new Error(upstreamFailureText(response.status, raw));
 }
 
 /** `length` with an empty body but non-empty thinking: the budget went to reasoning. */
@@ -741,7 +833,15 @@ async function runStreaming(
 	body: Record<string, unknown>,
 ): Promise<boolean> {
 	const response = await send(ctx, body, ctx.streamUrl);
-	if (!response.ok) await budgetRangeFailure(response);
+	if (!response.ok) {
+		// A gateway 5xx says this route failed, not that streaming is broken: try
+		// the v1 non-streaming route for this turn and leave the verdict alone.
+		if (isGatewayFailure(response.status)) {
+			await response.body?.cancel().catch(() => {});
+			return false;
+		}
+		await budgetRangeFailure(response);
+	}
 	const contentType = response.headers.get("content-type") ?? "";
 	if (!response.body || !contentType.includes("text/event-stream")) {
 		const raw = await response.text();
@@ -935,9 +1035,17 @@ export function streamXhx(
 
 	void (async () => {
 		const timeoutMs = options?.timeoutMs ?? requestTimeoutMs(options?.env);
+		const apiKey = options?.apiKey;
 		try {
-			const apiKey = options?.apiKey;
 			if (!apiKey) throw new Error("No 小浣熊 access token. Run /login xhx or set XHX_ACCESS_TOKEN.");
+			const parked = restrictionRemainingMs(apiKey, options?.env);
+			if (parked > 0) {
+				throw new Error(
+					`HTTP 429 {"error":{"code":200109}} — 账号仍在临时限制窗口内，本地冷却还剩 ${Math.ceil(parked / 60000)} 分钟。\n\n` +
+						"上游的 200109 是账号级限制，几小时后自动解除，期间重试只会增加被标记的流量。" +
+						"换号（/login xhx）或等窗口结束；要立刻重试可设 XHX_RESTRICTION_COOLDOWN_MS=0。",
+				);
+			}
 
 			const ctx: AttemptContext = {
 				model,
@@ -988,6 +1096,12 @@ export function streamXhx(
 			if (options?.signal?.aborted) {
 				stream.push(abortedEvent(model));
 			} else {
+				// Park the account only on a fresh upstream refusal: the parked
+				// error above also names 200109, and re-arming on it would push
+				// the deadline out on every turn that never reached the gateway.
+				if (apiKey && restrictionRemainingMs(apiKey, options?.env) === 0 && describeError(error).includes("200109")) {
+					armRestriction(apiKey, options?.env);
+				}
 				stream.push(errorEvent(model, describeFailure(error, timeoutMs)));
 			}
 			stream.end();

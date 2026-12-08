@@ -1,14 +1,34 @@
 # Changelog
 
-## [0.4.2] - 2026-12-02
+## [1.0.2] - 2026-12-02
 
-- Surface the `cause` chain of transport failures. `fetch failed` alone hid the real reason
-  (`UND_ERR_SOCKET`, `ECONNRESET`, `ETIMEDOUT`, a proxy closing an idle connection); the error
-  text now appends it after `<-` at every call site (chat, catalog, balance, login, refresh).
-- Add `XHX_TIMEOUT_MS` (default 600000) so a stalled request fails with an explicit budget
-  message instead of hanging until the transport gives up.
-- Explain the idle-connection case in the error text and in the README: a non-streaming request
-  is silent while the model thinks, so a proxy idle timeout looks like a network failure.
+- A gateway `5xx` no longer ends the turn on the streaming route. `502`/`503`/`504`/`520`/`524`
+  from nginx means the route failed, not that streaming is broken, so the turn falls back to the
+  v1 non-streaming route once and the streaming verdict is left alone — the next turn still tries
+  v2. Previously a 502 on `/llm/v2` threw before the fallback could run.
+- Gateway failures are readable. The nginx page (`<html><head><title>502 Bad Gateway</title>…`)
+  used to be pasted into the transcript as 600 characters of markup; the error is now
+  `HTTP 502 Bad Gateway` plus a line saying the gateway failed, not the model or the account.
+- `429` / `code 200109` is explained instead of pasted raw. It is the temporary sibling of
+  `200108`: the account is restricted for a few hours and the block lifts on its own, so the error
+  now says to wait rather than to file an appeal. Both codes also count as a risk block when they
+  arrive inside an SSE frame, so the streaming verdict is remembered for 30 minutes instead of the
+  10-minute protocol window.
+- Chat requests now carry `x-client-device-id`. Once a device is bound the gateway recognises the
+  session by that device, so a model call that omitted the header read as "bound device + an unknown
+  session calling the model" — the shape the risk control answers with `200108` / `200109`. Measured
+  by the Coding2API project (2026-11-23) as the main cause of both codes; adding the header restored
+  a flagged account to `200` with no other change. Measured here on 2026-12-08: the gateway accepts
+  any value (a deliberately wrong id still answers `200`), so the header is a scoring signal rather
+  than a gate — it keeps the session from looking unknown, it does not pass a check.
+- A `200109` parks the account for 3 hours instead of re-probing the gateway every turn. The window
+  is measured (still blocked at 2h33m, recovered by 3h21m) and keyed by the token, so another account
+  is unaffected. `XHX_RESTRICTION_COOLDOWN_MS` overrides it, `0` disables it.
+- `XHX_DEVICE_STORE` points the device-binding store somewhere else; the test suite uses it so no
+  test can read the operator's real device records.
+- `test/manual/live.test.ts` runs one real chat turn through `streamXhx` when `XHX_ACCESS_TOKEN` is
+  set, and skips otherwise. The mock cannot prove the header set, the device lookup, or SSE parsing
+  against the live gateway; this does, for 32 output tokens.
 
 ## [1.0.1] - 2026-12-02
 
@@ -38,6 +58,16 @@ First stable release. The provider speaks the gateway the way the official deskt
 
 Removed the benchmark-only `XHX_BUDGET_MODE` switch and the experiment notes; `XHX_MAX_TOKENS`
 covers the same ground.
+
+## [0.4.2] - 2026-12-02
+
+- Surface the `cause` chain of transport failures. `fetch failed` alone hid the real reason
+  (`UND_ERR_SOCKET`, `ECONNRESET`, `ETIMEDOUT`, a proxy closing an idle connection); the error
+  text now appends it after `<-` at every call site (chat, catalog, balance, login, refresh).
+- Add `XHX_TIMEOUT_MS` (default 600000) so a stalled request fails with an explicit budget
+  message instead of hanging until the transport gives up.
+- Explain the idle-connection case in the error text and in the README: a non-streaming request
+  is silent while the model thinks, so a proxy idle timeout looks like a network failure.
 
 ## [0.4.7] - 2026-12-02
 
