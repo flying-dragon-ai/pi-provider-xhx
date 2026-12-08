@@ -141,9 +141,10 @@ describe("streamXhx", () => {
 		expect(body.max_tokens).toBe(100_000);
 		expect(body.verbose).toBe(true);
 		expect(request?.headers.authorization).toBe(`Bearer ${mock.validAccessToken()}`);
-		expect(request?.headers["user-agent"]).toMatch(/^Mozilla\/5\.0 \(Windows NT 10\.0/);
-		expect(request?.headers["x-org-code"]).toBe("");
-		expect(request?.headers["x-raccoon-language"]).toBe("zh");
+		expect(request?.headers["user-agent"]).toBe("AsyncOpenAI/Python 2.8.0");
+		expect(request?.headers["x-org-code"]).toBeUndefined();
+		expect(request?.headers["x-stainless-package-version"]).toBe("2.8.0");
+		expect(request?.headers["x-raccoon-session-id"]).toMatch(/^sess-0-[0-9a-f]{8}$/);
 	});
 
 	it("sends raccoon_thinking for the selected level", async () => {
@@ -257,7 +258,7 @@ describe("streamXhx", () => {
 		expect(final?.errorMessage).not.toContain("问题反馈");
 	});
 
-	it("declares the bound device on chat requests", async () => {
+	it("keeps the bound device id off the official 1.1.9 chat path", async () => {
 		const store = process.env.XHX_DEVICE_STORE;
 		expect(store).toBeTruthy();
 		writeFileSync(store!, JSON.stringify({ "7591340": { clientDeviceId: "device-under-test" } }));
@@ -265,7 +266,7 @@ describe("streamXhx", () => {
 
 		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
-		expect(request?.headers["x-client-device-id"]).toBe("device-under-test");
+		expect(request?.headers["x-client-device-id"]).toBeUndefined();
 	});
 
 	it("parks the account after a 200109 instead of re-probing", async () => {

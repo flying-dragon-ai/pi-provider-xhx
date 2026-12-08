@@ -29,6 +29,8 @@ export interface MockOptions {
 	/** Shape of the chat stream: normal, empty, malformed, unicode, or truncate. */
 	/** Shape of the chat answer: normal, empty, malformed, noisy, unicode, truncate, blocked, or restricted. */
 	chatMode?: "normal" | "empty" | "malformed" | "noisy" | "unicode" | "truncate" | "blocked" | "restricted";
+	/** Enforce the official 1.1.9 desktop Python-agent chat fingerprint. */
+	enforceOfficialChatIdentity?: boolean;
 	/** Answer a streaming request with the upstream's broken-stream JSON error. */
 	streamBroken?: boolean;
 	/** Return this body instead of the normal successful completion. */
@@ -128,6 +130,88 @@ const DEFAULT_CATALOG = {
 	},
 };
 
+
+const OFFICIAL_CHAT_REQUIREMENTS: { header: string; value?: RegExp }[] = [
+	{ header: "content-type", value: /^application\/json$/ },
+	{ header: "accept", value: /^application\/json$/ },
+	{ header: "user-agent", value: /^AsyncOpenAI\/Python 2\.8\.0$/ },
+	{ header: "x-stainless-lang", value: /^python$/ },
+	{ header: "x-stainless-package-version", value: /^2\.8\.0$/ },
+	{ header: "x-stainless-os", value: /^Windows$/ },
+	{ header: "x-stainless-arch", value: /^x64$/ },
+	{ header: "x-stainless-runtime", value: /^CPython$/ },
+	{ header: "x-stainless-runtime-version", value: /^3\.12\.13$/ },
+	{ header: "authorization", value: /^Bearer .+/ },
+	{ header: "x-stainless-async", value: /^async:asyncio$/ },
+	{ header: "x-raccoon-session-id", value: /^sess-\d+-[0-9a-f]{8}$/ },
+	{ header: "x-raccoon-turn-id", value: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i },
+	{ header: "x-raccoon-title", value: /^codex$/ },
+	{ header: "x-raccoon-call-kind", value: /^main$/ },
+	{ header: "x-client-name", value: /^@raccoon\/office-desktop$/ },
+	{ header: "x-client-platform", value: /^desktop-windows-x64$/ },
+	{ header: "x-client-version", value: /^v1\.1\.9$/ },
+	{ header: "x-client-os-version", value: /^10\.0\.\d+$/ },
+	{ header: "x-client-channel", value: /^official$/ },
+	{ header: "x-stainless-retry-count", value: /^0$/ },
+	{ header: "x-stainless-read-timeout", value: /^1200\.0$/ },
+];
+
+const FORBIDDEN_CHAT_HEADERS = [
+	"x-request-id",
+	"x-client-device-id",
+	"x-client-page",
+	"x-stainless-raw-response",
+	"x-stainless-helper-method",
+];
+
+function firstHeader(req: IncomingMessage, header: string): string | undefined {
+	const value = req.headers[header];
+	const actual = Array.isArray(value) ? value[0] : value;
+	return actual ?? undefined;
+}
+
+/** Answer the 429/200109 risk verdict for any chat request the official agent cannot send. */
+function rejectUnofficialChat(req: IncomingMessage, res: ServerResponse): boolean {
+	for (const { header, value } of OFFICIAL_CHAT_REQUIREMENTS) {
+		const actual = firstHeader(req, header);
+		if (actual === undefined || (value !== undefined && !value.test(actual))) {
+			sendJson(res, 429, {
+				error: {
+					code: 200109,
+					message:
+						"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
+					type: "rate_limit_error",
+				},
+			});
+			return true;
+		}
+	}
+	for (const header of FORBIDDEN_CHAT_HEADERS) {
+		if (firstHeader(req, header) !== undefined) {
+			sendJson(res, 429, {
+				error: {
+					code: 200109,
+					message:
+						"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
+					type: "rate_limit_error",
+				},
+			});
+			return true;
+		}
+	}
+	if (firstHeader(req, "x-org-code") === "") {
+		sendJson(res, 429, {
+			error: {
+				code: 200109,
+				message:
+					"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
+				type: "rate_limit_error",
+			},
+		});
+		return true;
+	}
+	return false;
+}
 
 export async function startMockUpstream(options: MockOptions = {}): Promise<MockUpstream> {
 	const requests: RecordedRequest[] = [];
@@ -280,6 +364,7 @@ export async function startMockUpstream(options: MockOptions = {}): Promise<Mock
 					sendJson(res, 401, { code: 401, message: "unauthorized" });
 					return;
 				}
+				if (options.enforceOfficialChatIdentity && rejectUnofficialChat(req, res)) return;
 				const parsed = JSON.parse(body || "{}") as Record<string, unknown>;
 				const isV2Route = path === "/api/web/llm/v2/chat/completions";
 				if (options.gatewayStatus !== undefined && (options.gatewayScope !== "v2" || isV2Route)) {

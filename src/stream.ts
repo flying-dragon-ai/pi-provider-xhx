@@ -36,10 +36,9 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { parseToolCallArguments } from "@earendil-works/pi-ai/utils/json-parse";
 import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai/utils/transcript";
-import { USER_AGENT, llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
-import { boundClientDeviceId, withIdentity } from "./device.ts";
+import { llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
-import { jwtUserId } from "./jwt.ts";
+import { chatHeaders } from "./chat-headers.ts";
 
 function envInt(env: Record<string, string> | undefined, key: string): number | undefined {
 	const raw = (env?.[key] ?? process.env[key])?.trim();
@@ -115,38 +114,6 @@ function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): Abor
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-/**
- * Header set the official web/desktop client sends on every model call:
- * `Authorization`, `Content-Type`, `X-Org-Code`, `X-Raccoon-Language`, plus the
- * `x-client-*` identity set the official desktop client reports.
- *
- * `x-client-device-id` is the part that matters most. Once a device is bound the
- * gateway recognises the session by that device, so a model call that omits it
- * reads as "bound device + an unknown session calling the model" — the exact
- * shape the risk control answers with `200108` / `200109`. Measured by the
- * Coding2API project (2026-11-23): adding the header restored a flagged account
- * to `200` without any other change. It is a scoring signal, not a gate — the
- * gateway accepts any value here (measured 2026-12-08), so this is about not
- * looking like an unknown session, not about passing a check.
- */
-function clientHeaders(
-	apiKey: string,
-	extra: Record<string, string | null> | undefined,
-	env?: Record<string, string>,
-): Record<string, string> {
-	const userId = jwtUserId(apiKey);
-	const deviceId = userId === "" ? undefined : boundClientDeviceId(userId);
-	return withIdentity({
-		"Content-Type": "application/json",
-		Accept: "application/json",
-		Authorization: `Bearer ${apiKey}`,
-		"User-Agent": USER_AGENT,
-		"X-Org-Code": (env?.XHX_ORG_CODE ?? process.env.XHX_ORG_CODE)?.trim() ?? "",
-		"X-Raccoon-Language": "zh",
-		...(deviceId === undefined ? {} : { "x-client-device-id": deviceId }),
-		...Object.fromEntries(Object.entries(extra ?? {}).filter(([, value]) => value !== null)),
-	});
-}
 
 /** The gateway's thinking field, mapped from pi's level through the model's map. */
 function thinkingValue(model: Model<Api>, level: SimpleStreamOptions["reasoning"]): string | undefined {
@@ -395,7 +362,7 @@ function finishStopReason(reason: string | null | undefined): "stop" | "length" 
 function describeFailure(error: unknown, timeoutMs: number): string {
 	const message = describeError(error);
 	if (message.includes("200109")) {
-		return `${message}\n\nThe gateway's risk control has temporarily restricted this account for abnormal usage or non-official client access. The restriction lifts on its own after a few hours and cannot be appealed early. Retrying inside that window only adds flagged traffic — wait it out, or sign in with another account.`;
+		return `${message}\n\nThe gateway's risk control has temporarily restricted this account for abnormal usage or non-official client access. The restriction lifts on its own after a few hours and cannot be appealed early. Retrying inside that window only adds flagged traffic — wait it out, or sign in with another account.\n\nSince 1.0.4 the chat request carries the official desktop 1.1.9 Python-agent fingerprint, so a restriction raised by the old half-fingerprint request cannot recur. A block that is still active was issued before the fix and has to expire on its own.`;
 	}
 	if (message.includes("200108")) {
 		return `${message}\n\nThe gateway has flagged this account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time: open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction — or sign in with another account.`;
@@ -805,18 +772,26 @@ interface AttemptContext {
 	timeoutMs: number;
 	streamUrl: string;
 	plainUrl: string;
-	headers: Record<string, string>;
+	extraHeaders: Record<string, string | null>;
 	fetchImpl: typeof globalThis.fetch;
 }
 
 /** Run one request and return the response, after the shared pre-flight work. */
-/** Run one request and return the response, after the shared pre-flight work. */
 async function send(ctx: AttemptContext, body: Record<string, unknown>, url: string): Promise<Response> {
-	const payload = ctx.options?.onPayload ? ((await ctx.options.onPayload(body, ctx.model)) ?? body) : body;
+	const payload: Record<string, unknown> = ctx.options?.onPayload
+		? (((await ctx.options.onPayload(body, ctx.model)) ?? body) as Record<string, unknown>)
+		: body;
 	await throttle(ctx.options?.signal, ctx.options?.env);
+	const headers = chatHeaders({
+		apiKey: ctx.apiKey,
+		body: payload,
+		sessionId: ctx.options?.sessionId,
+		headers: ctx.extraHeaders,
+		env: ctx.options?.env,
+	});
 	const response = await ctx.fetchImpl(url, {
 		method: "POST",
-		headers: ctx.headers,
+		headers,
 		body: JSON.stringify(payload),
 		signal: requestSignal(ctx.options?.signal, ctx.timeoutMs),
 	});
@@ -1055,7 +1030,7 @@ export function streamXhx(
 				timeoutMs,
 				streamUrl: `${llmBase(resolveOrigin(options?.env))}/chat/completions`,
 				plainUrl: `${llmBaseV1(resolveOrigin(options?.env))}/chat/completions`,
-				headers: clientHeaders(apiKey, { ...model.headers, ...options?.headers }, options?.env),
+				extraHeaders: { ...model.headers, ...options?.headers },
 				fetchImpl: options?.fetch ?? globalThis.fetch,
 			};
 

@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-103%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-111%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -164,44 +164,59 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_LOGIN_TIMEOUT_MS` | how long the loopback login waits for the browser before offering a paste (default 300000) |
 | `XHX_MAX_TOKENS` | explicit output budget; wins over the catalog value in every mode. If the platform refuses it, the accepted range is read from the 400 body and the request is retried once inside it |
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
-| `XHX_ORG_CODE` | value for the `X-Org-Code` header the official client sends (default empty) |
+| `XHX_ORG_CODE` | organization code for the chat `X-Org-Code` header; personal/empty/invalid values are omitted |
+| `RACCOON_CLIENT_OS_VERSION` | Windows build reported on the chat path (default: registry build, else `10.0.22631`) |
 | `XHX_RESTRICTION_COOLDOWN_MS` | how long a `200109` parks the account locally before the next probe (default 10800000 = 3h; `0` disables) |
 | `XHX_DEVICE_STORE` | path to the device-binding store (default `~/.pi/agent/xhx-device.json`) |
 | `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
 
 ### Official-client identity
 
-Every request carries the identity headers the official desktop client sends:
+Chat requests match the **official desktop client 1.1.9 built-in Python agent**, not the older
+web/relay chain. The upstream expects all three identity groups together: the Python SDK
+fingerprint, agent session correlation, and desktop identity.
 
-```
-x-client-name:     @raccoon/office-desktop
+```text
+Content-Type: application/json
+Accept: application/json
+User-Agent: AsyncOpenAI/Python 2.8.0
+X-Stainless-Lang: python
+X-Stainless-Package-Version: 2.8.0
+X-Stainless-OS: Windows
+X-Stainless-Arch: x64
+X-Stainless-Runtime: CPython
+X-Stainless-Runtime-Version: 3.12.13
+Authorization: Bearer <token>
+X-Stainless-Async: async:asyncio
+X-RACCOON-Session-ID: sess-0-<stable 8-hex conversation id>
+X-RACCOON-Turn-ID: <fresh UUID v4 for every HTTP request>
+X-RACCOON-Title: codex
+X-RACCOON-Call-Kind: main
+x-client-name: @raccoon/office-desktop
 x-client-platform: desktop-windows-x64
-x-client-version:  v1.1.0
-x-client-channel:  official
+x-client-version: v1.1.9
+x-client-os-version: 10.0.<Windows build>
+x-client-channel: official
+X-Org-Code: <only for organization accounts>
+X-Stainless-Retry-Count: 0
+X-Stainless-Read-Timeout: 1200.0
 ```
 
-The gateway's risk control separates official traffic from everything else by these headers; a
-browser user agent alone is not enough. `/xhx-bind` additionally registers this machine as a
-trusted device through `auth/v1/devices_current_bind`, which is what the daily points grant is
-tied to — an unbound account never receives it.
+The old shape — a Chrome user agent plus only the four `x-client-*` headers — is a half
+fingerprint that the official client cannot produce, which is the specific mismatch behind
+`200109`. Relay-only headers such as `X-Request-Id` are filtered, and `X-Org-Code` is omitted
+for personal accounts instead of being sent empty.
 
-The `client_device_id` is the session's device identity: it is generated once per account, stored
-in `~/.pi/agent/xhx-device.json`, and reused for the bind, the heartbeat, and every chat request.
-Changing it mid-session makes the gateway answer `device_session_mismatch` and mark the device
-`suspicious`; the heartbeat detects `device_bind_required` and re-binds with the stored id to
-recover. A heartbeat runs on every session start so the device stays marked online.
+Device binding remains a separate **control-plane** concern, and that plane reports the Electron
+shell's browser user agent instead of Node's `undici` default. `/xhx-bind` and the session-start
+heartbeat still use the stored `client_device_id` for trusted-device state and the daily grant.
+The official 1.1.9 chat path does **not** send `x-client-device-id`, so model calls no longer mix
+that control-plane identity into the Python-agent fingerprint.
 
-Chat requests carry `x-client-device-id` with that same id. Once a device is bound the gateway
-recognises the session by it, so a model call that omits the header reads as "bound device + an
-unknown session calling the model" — the shape the risk control answers with `200108` / `200109`.
-The Coding2API project measured this as the main cause of both codes (2026-11-23): adding the
-header restored a flagged account to `200` with no other change.
-
-It is a scoring signal, not a gate: measured here on 2026-12-08, a deliberately wrong
-`x-client-device-id` still answers `200`, so the gateway never rejects a chat request over this
-header. Sending the bound id is about not looking like an unknown session, not about passing a
-check.
-
+The session id is derived from pi's own conversation id, so it survives context compaction and
+stays distinct between sessions; the turn id is fresh for every HTTP attempt, including the v1
+fallback. `RACCOON_CLIENT_OS_VERSION` overrides the reported build; otherwise the extension reads
+the Windows build number once and falls back to `10.0.22631`.
 `XHX_ACCESS_TOKEN` is enough to start using the provider without the login flow:
 
 ```bash
@@ -264,7 +279,7 @@ The non-streaming response is validated before any content event is emitted. HTT
 ```bash
 npm install
 npm run typecheck
-npm test          # 100 tests against a mock gateway
+npm test          # 111 tests against a mock gateway
 npm run build     # esbuild -> dist/index.js
 ```
 
@@ -287,7 +302,7 @@ XHX_ORIGIN=http://127.0.0.1:18080 XHX_ACCESS_TOKEN=<token> \
 
 What the current test suite and earlier end-to-end runs cover:
 
-- **103 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
+- **111 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), official Python-agent chat identity and 200109 reproduction, concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
 - **A real `pi` process against the mock gateway** — text reply, tool-call round trip (pi executed `read` and sent the result back), thinking blocks, and the session-start catalog refresh.
 - **The live gateway with a real account** — `/login xhx` completed through the loopback redirect and stored an IAM JWT; a chat answered `1+1等于2。`; a tool-call round trip read a file and returned its contents; `/xhx-models` listed the seven live catalog models with their upstream descriptions; `points/v1/balance` returned the account's points.
 - **The live gateway, streaming, with a real account** — `llm/v2/chat/completions` with `stream: true` answered SSE; through the built extension the first token arrived at 3.5 s and the full answer at 5.0 s across 22 deltas. `llm/v1/chat/completions` with `stream: true` answers `{"status":{"code":9,"message":"invalid upstream stream response"}}`, which is why v1 is only used non-streaming.
@@ -374,12 +389,13 @@ touching the gateway, because every request inside the window is more flagged tr
 keyed by the token, so signing in with another account is not affected; `XHX_RESTRICTION_COOLDOWN_MS`
 changes the duration and `0` turns it off.
 
-The usual cause is a chat request that does not declare the bound device — see
-[Official-client identity](#official-client-identity).
-
+The specific trigger fixed in 1.0.4 was an incomplete client fingerprint: chat used the old
+browser/relay shape instead of the official 1.1.9 Python-agent shape. See
+[Official-client identity](#official-client-identity). An already-issued restriction still has to
+expire; correcting the headers prevents new mismatched requests but does not lift it early.
 </details>
 
-The extension sends what the official client sends: the same header set (`Authorization`, `Content-Type`, `X-Org-Code`, `X-Raccoon-Language`), a browser user agent, `verbose: true`, a 16K output reservation instead of the catalog's 100K, and at least 400 ms between requests. What it cannot hide is the workload: a long agent session sends far more tokens than a human chatting in the web app, and pi's system prompt is not the office assistant's. A consumer account can still be flagged.
+The extension sends the official 1.1.9 chat identity: the Python SDK fingerprint, stable session and per-request turn ids, desktop identity, and the classic completion body. It still cannot hide the workload: a long agent session sends far more tokens than a human chatting in the app, and pi's system prompt is not the office assistant's. A consumer account can still be flagged for usage patterns even with the correct request shape.
 
 ---
 

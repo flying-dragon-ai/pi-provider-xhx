@@ -26,6 +26,7 @@ import {
 	CLIENT_NAME,
 	CLIENT_PLATFORM,
 	CLIENT_VERSION,
+	USER_AGENT,
 	DEVICE_BIND_PATH,
 	DEVICE_HEARTBEAT_PATH,
 	authBase,
@@ -35,6 +36,10 @@ import { describeError } from "./errors.ts";
 /** Headers the official client sends on every request. */
 function identityHeaders(overrides: Record<string, string> = {}): Record<string, string> {
 	return {
+		// The control plane is the Electron shell, so it reports a browser agent.
+		// Without this the requests go out as `undici`, which no official client
+		// ever sends. The chat path has its own Python-agent agent string.
+		"User-Agent": USER_AGENT,
 		"x-client-name": CLIENT_NAME,
 		"x-client-platform": CLIENT_PLATFORM,
 		"x-client-version": CLIENT_VERSION,
@@ -245,20 +250,6 @@ export async function bindDevice(token: string, userId: string): Promise<BindRes
 export function boundDeviceId(userId: string): string | undefined {
 	const record = loadStore()[userId];
 	return typeof record?.deviceId === "string" && record.deviceId !== "" ? record.deviceId : undefined;
-}
-
-/**
- * The `client_device_id` this account bound, if it ever bound one.
- *
- * Chat requests must carry it: once a device is bound the gateway recognises the
- * session by that device, and a model call that does not name it reads as
- * "bound device + an unknown session calling the model" — the shape the risk
- * control flags as `200108` / `200109`. Read-only on purpose: minting an id here
- * would declare a device that was never bound.
- */
-export function boundClientDeviceId(userId: string): string | undefined {
-	const record = loadStore()[userId];
-	return typeof record?.clientDeviceId === "string" && record.clientDeviceId !== "" ? record.clientDeviceId : undefined;
 }
 
 /**

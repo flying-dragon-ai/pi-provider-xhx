@@ -12,7 +12,7 @@ import { getApiKey, loginXhx, refreshXhx } from "./auth.ts";
 import { heartbeatDevice } from "./device.ts";
 import { fetchCatalog, toModelConfigs } from "./catalog.ts";
 import { registerCommands } from "./commands.ts";
-import { PROVIDER_ID, PROVIDER_NAME, USER_AGENT, llmBase } from "./constants.ts";
+import { PROVIDER_ID, PROVIDER_NAME, llmBase } from "./constants.ts";
 import { jwtUserId } from "./jwt.ts";
 import { FALLBACK_MODELS } from "./models.ts";
 import { streamXhx } from "./stream.ts";
@@ -56,7 +56,6 @@ export default function xhxExtension(pi: ExtensionAPI): void {
 		baseUrl: llmBase(),
 		api: "openai-completions",
 		apiKey: "$XHX_ACCESS_TOKEN",
-		headers: { "User-Agent": USER_AGENT },
 		models: FALLBACK_MODELS,
 		oauth: {
 			name: PROVIDER_NAME,

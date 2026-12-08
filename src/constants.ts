@@ -28,7 +28,7 @@ export const CODE_EXPIRED = 200035;
 /** Client identity the official desktop app reports on every request. */
 export const CLIENT_NAME = "@raccoon/office-desktop";
 export const CLIENT_PLATFORM = "desktop-windows-x64";
-export const CLIENT_VERSION = "v1.1.0";
+export const CLIENT_VERSION = "v1.1.9";
 export const CLIENT_CHANNEL = "official";
 
 /** Trusted-device endpoints (auth domain). The server assigns the device id. */

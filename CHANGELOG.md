@@ -1,6 +1,30 @@
 # Changelog
 
 
+## [1.0.4] - 2026-12-08
+
+- Fix the `429` / `200109` non-official-client verdict at its source. Chat had the old half
+  fingerprint: a Chrome user agent and four desktop headers, with no Python SDK identity, no
+  agent session/turn correlation, and no client OS build. Official desktop 1.1.9 sends model
+  calls through its built-in Python agent, so a browser-looking request with partial desktop
+  headers is a shape the real client cannot produce.
+- Rebuild chat headers as that official agent request: `AsyncOpenAI/Python 2.8.0`, the matching
+  `X-Stainless-*` set, stable per-conversation `X-RACCOON-Session-ID`, fresh per-request UUID
+  `X-RACCOON-Turn-ID`, `X-RACCOON-Title` / `Call-Kind`, and `x-client-*` 1.1.9 identity including
+  OS build. Each actual HTTP attempt gets a new turn id; v2/v1 fallback keeps the same session.
+  The session seed is pi's conversation id, so compaction cannot churn it mid-conversation.
+- Separate chat identity from account control-plane identity. Chat no longer sends the relay-only
+  `X-Request-Id`, `x-client-device-id`, empty `X-Org-Code`, or `X-Raccoon-Language`; bind and
+  heartbeat keep using the stored device id for trusted-device state and the daily grant.
+  Organization codes are sent only when non-empty and valid.
+- Control-plane calls (bind, heartbeat, catalog, balance, login, refresh) now report the Electron
+  shell's browser user agent. They previously went out as Node's `undici`, which no official
+  client sends. The unused `boundClientDeviceId` helper and the provider-level user-agent header
+  are gone: chat builds its own identity, so a provider-wide agent could only leak into it.
+- Add a strict mock-upstream mode that returns the exact `429/200109` body for the legacy shape
+  and accepts the fixed one, plus coverage for header order, session stability, turn uniqueness,
+  prohibited headers, organization-code rules, and the v1 fallback carrying the same fingerprint
+  with its own turn id.
 ## [1.0.3] - 2026-12-08
 
 - The device store is cached instead of re-read on every turn. The header builder looks up the

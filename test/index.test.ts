@@ -60,6 +60,8 @@ describe("device binding", () => {
 		const request = mock.requests.find((r) => r.path.endsWith("/devices_current_bind"));
 		expect(request?.headers["x-client-device-id"]).toBeTruthy();
 		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
+		// The control plane is the Electron shell: a browser agent, never `undici`.
+		expect(request?.headers["user-agent"]).toMatch(/^Mozilla\/5\.0 \(Windows NT 10\.0/);
 		const body = JSON.parse(request?.body ?? "{}") as Record<string, string>;
 		expect(body.client_platform).toBe("desktop-windows");
 		expect(body.application).toBe("desktop");
@@ -89,6 +91,7 @@ describe("device binding", () => {
 		const request = mock.requests.find((r) => r.path.endsWith("/devices_current_heartbeat"));
 		expect(request?.headers["x-client-device-id"]).toBeTruthy();
 		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
+		expect(request?.headers["user-agent"]).toMatch(/^Mozilla\/5\.0 \(Windows NT 10\.0/);
 	});
 
 	it("skips the heartbeat when the account was never bound", async () => {
