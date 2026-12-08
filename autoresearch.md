@@ -79,6 +79,16 @@ per iteration.
 | cache the parsed device store | **0.122 ms** | keep (−72%) |
 | memoise `storePath()` + hoist `resolveOrigin` | 0.109 ms | reverted — sub-resolution, adds state for nothing |
 | SSE async generator → callback | 0.110 ms | reverted — no difference at 800 chunks |
+| official 1.1.9 chat fingerprint (correctness fix) | 0.107–0.113 ms | keep — see below |
+
+**The 0.108 ms baseline was a lucky machine state, not a faster code path.** A
+same-machine A/B (stash the change, rebuild HEAD, run the same bench) measured
+HEAD at 0.117 ms while the new code measured 0.111–0.115 ms. Treat any single
+run within ±10% of the best as noise and A/B before calling a regression.
+
+`chatHeaders` costs 1.97 µs/call in isolation (measured over 200k calls), i.e.
+under 2% of a turn. The session digest is memoised for short seeds; a seed that
+is a whole first user message is hashed directly so the cache stays bounded.
 
 Long-answer case (800 chunks): 2.015 ms → 1.736 ms (−14%). The fixed per-turn
 cost is what the cache removed; the per-event cost dominates a long answer and
