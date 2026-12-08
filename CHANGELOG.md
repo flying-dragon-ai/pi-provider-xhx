@@ -1,5 +1,20 @@
 # Changelog
 
+
+## [1.0.3] - 2026-12-08
+
+- The device store is cached instead of re-read on every turn. The header builder looks up the
+  bound device to send `x-client-device-id`, and that lookup re-read and re-parsed
+  `~/.pi/agent/xhx-device.json` each time: 0.21 ms of blocking I/O per turn on this host, more than
+  the rest of the turn's work combined. The store only changes through `saveStore`, so it is cached
+  there and keyed by path. An edit made outside this process is picked up on restart.
+- Measured with the new `bench/overhead-bench.mjs`, which answers from an in-memory SSE body so the
+  number is pure extension work: 40 chunks 0.429 ms → 0.122 ms (−72%), 800 chunks 2.015 ms →
+  1.736 ms (−14%), first token 0.50 ms → 0.09 ms. `bench/aux-bench.mjs` covers the one-shot paths
+  (catalog fetch + parse + map is 0.30 ms).
+- `resetDeviceStore()` is a test seam: the cache made the device-header test depend on a leftover
+  file in the temp directory, which is now cleaned per test.
+
 ## [1.0.2] - 2026-12-02
 
 - A gateway `5xx` no longer ends the turn on the streaming route. `502`/`503`/`504`/`520`/`524`
