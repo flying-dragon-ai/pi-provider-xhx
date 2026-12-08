@@ -1,6 +1,43 @@
+# Dependencies
 node_modules/
+
+# Build output — `prepare` rebuilds it before publish, so it is never committed
 dist/
+
+# Packed tarballs from `npm pack`
 *.tgz
+
+# Test and coverage output
+coverage/
+*.lcov
+
+# Local environment — never commit credentials
 .env
 .env.*
-coverage/
+!.env.example
+.npmrc
+
+# Autoresearch session state. It is rewritten on every experiment run; the
+# durable record of what was tried lives in autoresearch.md.
+autoresearch.jsonl
+
+# Profiling and heap dumps
+*.cpuprofile
+*.heapprofile
+*.heapsnapshot
+
+# Logs
+*.log
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor and OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# pi's per-project scratch (image generation and similar)
+.pi/
