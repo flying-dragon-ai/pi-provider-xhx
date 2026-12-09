@@ -1,6 +1,25 @@
 # Changelog
 
 
+## [1.0.5] - 2026-12-09
+
+- The local cooldown no longer impersonates the upstream. It used to throw
+  `HTTP 429 {"error":{"code":200109}}` for a request that was never sent, and then the generic
+  `200109` explanation was appended on top, so one turn produced two contradictory paragraphs.
+  The park is now its own error type with an honest message: no status, no body, the remaining
+  minutes, the local time it lifts, and the request shape that will be sent afterwards.
+- The park is keyed by the account (`sub` / `user_id` from the JWT) instead of the token string.
+  pi rotates the access token on its own schedule; a rotation used to drop the park silently and
+  send a probe to a restricted account.
+- A risk block inside an SSE frame no longer falls back to the v1 route. The block is about the
+  account, not the route, so the fallback was a second request to an account the gateway had just
+  refused. It now throws immediately; a protocol failure still falls back as before.
+- The default cooldown is 3.5 h instead of 3 h. The measured recovery window is 3 h 21 m, so a
+  3 h park probed the gateway while the account was still restricted and re-armed for another
+  full window.
+- Coverage: the park message carries no `HTTP 429` and no duplicated explanation, the park
+  survives a token rotation for the same account, and a streamed risk block makes exactly one
+  request.
 ## [1.0.4] - 2026-12-08
 
 - Fix the `429` / `200109` non-official-client verdict at its source. Chat had the old half

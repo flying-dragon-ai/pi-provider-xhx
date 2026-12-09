@@ -4,7 +4,7 @@ import type { AssistantMessage, Model } from "@earendil-works/pi-ai/compat";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import { resetDeviceStore } from "../src/device.ts";
 import { resetRestrictions, resetStreamingVerdict, streamXhx, toOpenAIMessages } from "../src/stream.ts";
-import { startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
+import { makeJwt, startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
 
 let mock: MockUpstream;
 
@@ -281,6 +281,51 @@ describe("streamXhx", () => {
 		const second = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		expect(second.final?.errorMessage).toContain("本地冷却");
 		expect(mock.requests.filter((r) => r.path.endsWith("/chat/completions")).length).toBe(afterFirst);
+	});
+
+	it("describes the local park honestly instead of inventing an HTTP 429", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatMode: "restricted" });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		const parked = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		const message = parked.final?.errorMessage ?? "";
+
+		// No request was sent, so the text must not claim a status or a body.
+		expect(message).not.toContain("HTTP 429");
+		expect(message).not.toContain('{"error"');
+		expect(message).toContain("本次请求没有发往网关");
+		expect(message).toContain("XHX_RESTRICTION_COOLDOWN_MS=0");
+		// The upstream explanation belongs to the first refusal, not to the park.
+		expect(message).not.toContain("non-official client access");
+	});
+
+	it("keeps the park across a token rotation for the same account", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatMode: "restricted" });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		const afterFirst = mock.requests.filter((r) => r.path.endsWith("/chat/completions")).length;
+
+		// Same account (`user_id`), different token string: pi rotates the access
+		// token on its own schedule and the park must survive that.
+		const rotated = makeJwt({ exp: Math.floor(Date.now() / 1000) + 3600, user_id: "7591340" });
+		const second = await collect(streamXhx(model(), userContext, { apiKey: rotated }));
+		expect(second.final?.errorMessage).toContain("本地冷却");
+		expect(mock.requests.filter((r) => r.path.endsWith("/chat/completions")).length).toBe(afterFirst);
+	});
+
+	it("does not fall back to v1 when the stream frame carries a risk block", async () => {
+		await mock.close();
+		mock = await startMockUpstream({ chatMode: "restricted" });
+		process.env.XHX_ORIGIN = mock.origin;
+
+		const { final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(final?.errorMessage).toContain("200109");
+		// One request, not two: a restricted account must not be hit again on v1.
+		expect(mock.requests.filter((r) => r.path.endsWith("/chat/completions"))).toHaveLength(1);
 	});
 
 	it("converts cancellation into an aborted result", async () => {

@@ -39,6 +39,7 @@ import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai
 import { llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 import { chatHeaders } from "./chat-headers.ts";
+import { jwtUserId } from "./jwt.ts";
 
 function envInt(env: Record<string, string> | undefined, key: string): number | undefined {
 	const raw = (env?.[key] ?? process.env[key])?.trim();
@@ -361,6 +362,9 @@ function finishStopReason(reason: string | null | undefined): "stop" | "length" 
 
 function describeFailure(error: unknown, timeoutMs: number): string {
 	const message = describeError(error);
+	// The park message is already complete and describes a request that was never
+	// sent; appending the upstream explanation would contradict it.
+	if (error instanceof AccountParkedError) return message;
 	if (message.includes("200109")) {
 		return `${message}\n\nThe gateway's risk control has temporarily restricted this account for abnormal usage or non-official client access. The restriction lifts on its own after a few hours and cannot be appealed early. Retrying inside that window only adds flagged traffic — wait it out, or sign in with another account.\n\nSince 1.0.4 the chat request carries the official desktop 1.1.9 Python-agent fingerprint, so a restriction raised by the old half-fingerprint request cannot recur. A block that is still active was issued before the fix and has to expire on its own.`;
 	}
@@ -443,15 +447,19 @@ export function resetStreamingVerdict(): void {
  * sent inside that window is more flagged traffic, so the account is parked
  * locally instead of re-probing the gateway on each turn.
  *
- * Keyed by a token fingerprint, not globally: signing in with another account
- * must not inherit the previous account's cooldown. In memory only — a restart
- * costs one probe, which is the right trade against a stale on-disk block.
+ * Keyed by the account, not the token: pi rotates the access token on its own
+ * schedule, and a rotation must not silently drop the park and send a probe to
+ * a restricted account. Signing in with another account still gets its own key,
+ * so it does not inherit this cooldown. In memory only — a restart costs one
+ * probe, which is the right trade against a stale on-disk block.
  */
-const RESTRICTION_TTL_MS = 3 * 60 * 60 * 1000;
+const RESTRICTION_TTL_MS = 3.5 * 60 * 60 * 1000;
 const restrictions = new Map<string, number>();
 
 function restrictionKey(apiKey: string): string {
-	return createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
+	const account = jwtUserId(apiKey);
+	if (account !== "") return `account:${account}`;
+	return `token:${createHash("sha256").update(apiKey).digest("hex").slice(0, 16)}`;
 }
 
 function restrictionRemainingMs(apiKey: string, env?: Record<string, string>): number {
@@ -472,6 +480,35 @@ export function resetRestrictions(): void {
 	restrictions.clear();
 }
 
+/**
+ * The account is parked locally, so no request was sent. This is deliberately
+ * its own error type: the message must not claim an HTTP status or an upstream
+ * body it never received, and `describeFailure` must not bolt the upstream
+ * `200109` explanation onto it a second time.
+ */
+class AccountParkedError extends Error {
+	constructor(readonly remainingMs: number) {
+		super(
+			`账号处于本地冷却，本次请求没有发往网关。剩余 ${Math.ceil(remainingMs / 60_000)} 分钟` +
+				`（约 ${new Date(Date.now() + remainingMs).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} 解除）。\n\n` +
+				"上一次请求被上游以 200109 拒绝，账号级限制期间继续请求只会增加被标记的流量，所以本地先停手。" +
+				"换号（/login xhx）或等窗口结束；要立刻重试可设 XHX_RESTRICTION_COOLDOWN_MS=0。\n\n" +
+				"解除后发出的请求形态：官方桌面端 1.1.9 Python Agent（AsyncOpenAI/Python 2.8.0）。",
+		);
+		this.name = "AccountParkedError";
+	}
+}
+
+/**
+ * The gateway refused the account itself. Thrown instead of falling back so a
+ * restricted account is not hit a second time on the v1 route in the same turn.
+ */
+class RiskBlockError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "RiskBlockError";
+	}
+}
 function looksLikeBrokenStream(text: string): boolean {
 	if (/invalid upstream stream response/i.test(text)) return true;
 	try {
@@ -858,7 +895,11 @@ async function runStreaming(
 		if ((typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0")) {
 			const detail = String(chunk.message ?? chunk.msg ?? chunk.error?.message ?? status?.message ?? "");
 			if (!state.started) {
-				disableStreaming(isRiskBlock(code, detail) ? STREAM_BLOCKED_TTL_MS : STREAM_VERDICT_TTL_MS);
+				const blocked = isRiskBlock(code, detail);
+				disableStreaming(blocked ? STREAM_BLOCKED_TTL_MS : STREAM_VERDICT_TTL_MS);
+				// A risk block is about the account, not the route: falling back to v1
+				// would send a second request to an account the gateway just refused.
+				if (blocked) throw new RiskBlockError(`上游错误：code=${String(code)} ${detail}`.trim());
 				return false;
 			}
 			throw new Error(`上游错误：code=${String(code)} ${detail}`.trim());
@@ -1014,13 +1055,7 @@ export function streamXhx(
 		try {
 			if (!apiKey) throw new Error("No 小浣熊 access token. Run /login xhx or set XHX_ACCESS_TOKEN.");
 			const parked = restrictionRemainingMs(apiKey, options?.env);
-			if (parked > 0) {
-				throw new Error(
-					`HTTP 429 {"error":{"code":200109}} — 账号仍在临时限制窗口内，本地冷却还剩 ${Math.ceil(parked / 60000)} 分钟。\n\n` +
-						"上游的 200109 是账号级限制，几小时后自动解除，期间重试只会增加被标记的流量。" +
-						"换号（/login xhx）或等窗口结束；要立刻重试可设 XHX_RESTRICTION_COOLDOWN_MS=0。",
-				);
-			}
+			if (parked > 0) throw new AccountParkedError(parked);
 
 			const ctx: AttemptContext = {
 				model,
@@ -1071,10 +1106,10 @@ export function streamXhx(
 			if (options?.signal?.aborted) {
 				stream.push(abortedEvent(model));
 			} else {
-				// Park the account only on a fresh upstream refusal: the parked
-				// error above also names 200109, and re-arming on it would push
-				// the deadline out on every turn that never reached the gateway.
-				if (apiKey && restrictionRemainingMs(apiKey, options?.env) === 0 && describeError(error).includes("200109")) {
+				// Park the account only on a fresh upstream refusal. The park error
+				// itself is excluded by type, so a turn that never reached the gateway
+				// cannot push the deadline out.
+				if (apiKey && !(error instanceof AccountParkedError) && describeError(error).includes("200109")) {
 					armRestriction(apiKey, options?.env);
 				}
 				stream.push(errorEvent(model, describeFailure(error, timeoutMs)));

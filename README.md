@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-111%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-114%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -166,7 +166,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | organization code for the chat `X-Org-Code` header; personal/empty/invalid values are omitted |
 | `RACCOON_CLIENT_OS_VERSION` | Windows build reported on the chat path (default: registry build, else `10.0.22631`) |
-| `XHX_RESTRICTION_COOLDOWN_MS` | how long a `200109` parks the account locally before the next probe (default 10800000 = 3h; `0` disables) |
+| `XHX_RESTRICTION_COOLDOWN_MS` | how long a `200109` parks the account locally before the next probe (default 12600000 = 3.5h; `0` disables) |
 | `XHX_DEVICE_STORE` | path to the device-binding store (default `~/.pi/agent/xhx-device.json`) |
 | `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
 
@@ -279,7 +279,7 @@ The non-streaming response is validated before any content event is emitted. HTT
 ```bash
 npm install
 npm run typecheck
-npm test          # 111 tests against a mock gateway
+npm test          # 114 tests against a mock gateway
 npm run build     # esbuild -> dist/index.js
 ```
 
@@ -302,7 +302,7 @@ XHX_ORIGIN=http://127.0.0.1:18080 XHX_ACCESS_TOKEN=<token> \
 
 What the current test suite and earlier end-to-end runs cover:
 
-- **111 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), official Python-agent chat identity and 200109 reproduction, concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
+- **114 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), official Python-agent chat identity and 200109 reproduction, concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
 - **A real `pi` process against the mock gateway** — text reply, tool-call round trip (pi executed `read` and sent the result back), thinking blocks, and the session-start catalog refresh.
 - **The live gateway with a real account** — `/login xhx` completed through the loopback redirect and stored an IAM JWT; a chat answered `1+1等于2。`; a tool-call round trip read a file and returned its contents; `/xhx-models` listed the seven live catalog models with their upstream descriptions; `points/v1/balance` returned the account's points.
 - **The live gateway, streaming, with a real account** — `llm/v2/chat/completions` with `stream: true` answered SSE; through the built extension the first token arrived at 3.5 s and the full answer at 5.0 s across 22 deltas. `llm/v1/chat/completions` with `stream: true` answers `{"status":{"code":9,"message":"invalid upstream stream response"}}`, which is why v1 is only used non-streaming.
@@ -384,10 +384,14 @@ The gateway's risk control has temporarily restricted the account for abnormal u
 non-official client access. Unlike `200108`, this one expires by itself and cannot be lifted early.
 Measured by the Coding2API project (2026-12-07): still blocked at 2h33m, recovered by 3h21m.
 
-The extension parks the account locally for 3 hours after a `200109` and fails the turn without
+The extension parks the account locally for 3.5 hours after a `200109` and fails the turn without
 touching the gateway, because every request inside the window is more flagged traffic. The park is
-keyed by the token, so signing in with another account is not affected; `XHX_RESTRICTION_COOLDOWN_MS`
-changes the duration and `0` turns it off.
+keyed by the account, so a token refresh keeps it and signing in with another account is not
+affected; `XHX_RESTRICTION_COOLDOWN_MS` changes the duration and `0` turns it off.
+
+A parked turn says so plainly — it does not report an HTTP status or an upstream body, because no
+request was sent. The message names the remaining time, the local time the park lifts, and the
+request shape that will be used afterwards.
 
 The specific trigger fixed in 1.0.4 was an incomplete client fingerprint: chat used the old
 browser/relay shape instead of the official 1.1.9 Python-agent shape. See
