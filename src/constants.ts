@@ -25,9 +25,14 @@ export const CALLBACK_PATH = "/callback";
 
 /** Upstream business code for "authorization code already used or expired". */
 export const CODE_EXPIRED = 200035;
-/** Client identity the official desktop app reports on every request. */
+/**
+ * Client identity the official desktop app reports on every request.
+ *
+ * `resolveDesktopClientPlatform('win32')` in the 1.3.2 bundle returns
+ * `desktop-windows` — the `-x64` suffix was a 1.1.9-era value.
+ */
 export const CLIENT_NAME = "raccoon-work";
-export const CLIENT_PLATFORM = "desktop-windows-x64";
+export const CLIENT_PLATFORM = "desktop-windows";
 export const CLIENT_VERSION = "1.3.2";
 export const CLIENT_CHANNEL = "official";
 
@@ -47,7 +52,7 @@ export const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
  * The macOS capture of desktop 1.3.2 is `Mozilla/5.0 (Macintosh; Intel Mac OS X
  * 10_15_7) … raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36`;
  * only the platform token is swapped here, because this extension reports
- * `desktop-windows-x64`.
+ * `desktop-windows`.
  */
 export const USER_AGENT =
 	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36";

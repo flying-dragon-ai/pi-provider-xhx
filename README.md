@@ -206,6 +206,29 @@ the same `raccoon-work` identity; `/xhx-bind` and the session-start heartbeat us
 `RACCOON_CLIENT_OS_VERSION` overrides the reported build; otherwise the extension reads the Windows
 build number once and falls back to `10.0.22631`.
 
+### Checking the disguise
+
+`docs/fingerprint.json` is the official 1.3.2 request, field by field, with the provenance of
+every value: `bundle` (read out of the client's own `app.asar`), `capture` (seen on a real 1.3.2
+request), or `inferred` (reasoned from the bundle but not directly observed).
+
+`npm run verify:fingerprint` boots a recording HTTP server, runs the real `streamXhx` and
+`fetchCatalog` paths against it, and diffs the captured request against that spec — every header,
+every forbidden header, and the body fields. Each row prints its provenance, so a field that is
+only inferred is visible as such rather than passing silently.
+
+```text
+  ok   chat          x-client-name                raccoon-work                                   [bundle]
+  ok   chat          x-client-platform            desktop-windows                                [bundle]
+  ok   chat          x-raccoon-session-id         (absent)                                       [bundle]
+  ok   chat body     verbose                      (absent)                                       [bundle]
+```
+
+`npm run verify:fingerprint -- --live` additionally replays the captured request at the real
+gateway and fails on a non-2xx or a `200109`/`200108` risk verdict. The check runs as part of
+`autoresearch.checks.sh`, so a change that drifts the fingerprint fails the gate.
+
+
 `XHX_ACCESS_TOKEN` is enough to start using the provider without the login flow:
 
 ```bash

@@ -137,7 +137,7 @@ const OFFICIAL_CHAT_REQUIREMENTS: { header: string; value?: RegExp }[] = [
 	{ header: "user-agent", value: /raccoon-work\/1\.3\.2 .*Electron\/41\.0\.1/ },
 	{ header: "authorization", value: /^Bearer .+/ },
 	{ header: "x-client-name", value: /^raccoon-work$/ },
-	{ header: "x-client-platform", value: /^desktop-windows-x64$/ },
+	{ header: "x-client-platform", value: /^desktop-windows$/ },
 	{ header: "x-client-version", value: /^1\.3\.2$/ },
 	{ header: "x-client-os-version", value: /^10\.0\.\d+$/ },
 	{ header: "x-client-channel", value: /^official$/ },

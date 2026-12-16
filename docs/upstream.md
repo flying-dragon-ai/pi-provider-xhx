@@ -55,6 +55,10 @@ an egress IP, so `api.github.com` answers 403 most of the time. `git ls-remote` 
 | The billing bucket follows the title header | this account's ledger: `任务消耗 · codex` with the header, `桌面端 LLM 对话消耗` without it |
 | `verbose` does nothing | A/B on the live gateway: identical response keys and usage block with and without it |
 | The new identity works end to end | live test 2/2; catalog 200, balance 200, `devices_current_bind` 200 with `trusted_device: true` |
+| `x-client-platform` is `desktop-windows` | `resolveDesktopClientPlatform('win32')` in `build/electron/main/remote/connectors/mobile/device/desktopDeviceIdentity.js` returns the bare form |
+| The header builder | `build/shared/client/requestHeaders.js` + `build/electron/main/api/requestHeaders.js`: `X-Client-Name` from `package.json.clientName`, `X-Client-Version` from `app.getVersion()`, `X-Client-Page` defaulting to `background` |
+| The chat path does not use that builder | `clientRequestHeaders()` is called only from `security/safetyReview.js`; `getClientRequestInfo()` only from `client/bootstrap/registerClientInfo.js` |
+| The Python runtime cannot make the call | `box-agent-runtime/bin/_internal` ships no `openai`, `httpx`, `requests`, or `aiohttp` — only `mcp`, `jupyter_client`, `tiktoken`, `websockets` |
 
 ### Reported by `rsfree/xhx2api` (not re-verified here)
 
@@ -90,7 +94,7 @@ Node's `fetch` does not read `HTTPS_PROXY` on its own.
 
 ## Change log of this file
 
-- **2026-12-16 (later)** — pulled the 1.3.2 installer and read `app.asar`. Chat identity switched from the 1.1.9 Python agent to the desktop identity, `verbose` dropped, the constant title dropped, thinking rule aligned with the bundle.
+- **2026-12-16 (later)** — pulled the 1.3.2 installer and read `app.asar`; added `docs/fingerprint.json` and `scripts/verify-fingerprint.mjs` as the one-to-one check. Chat identity switched from the 1.1.9 Python agent to the desktop identity, `verbose` dropped, the constant title dropped, thinking rule aligned with the bundle.
 - **2026-12-16** — first version. Catalog refreshed (4 added, 2 dropped, 2 re-limited),
   thinking field corrected to `raccoon_thinking_level`, client version bumped to `v1.3.2`,
   `scripts/check-upstream.mjs` added.

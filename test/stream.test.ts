@@ -819,7 +819,7 @@ describe("streamXhx", () => {
 		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
 		expect(request?.headers["x-client-name"]).toBe("raccoon-work");
-		expect(request?.headers["x-client-platform"]).toBe("desktop-windows-x64");
+		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
 		expect(request?.headers["x-client-version"]).toBe("1.3.2");
 		expect(request?.headers["x-client-channel"]).toBe("official");
 	});

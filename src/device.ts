@@ -53,7 +53,7 @@ function identityHeaders(overrides: Record<string, string> = {}): Record<string,
  *
  * `fetch` merges headers that differ only in case into one comma-joined value,
  * so a caller setting `X-Client-Platform` next to our `x-client-platform`
- * would send "desktop-windows-x64, desktop-windows".
+ * would send "desktop-windows, desktop-windows".
  */
 export function withIdentity(extra: Record<string, string> = {}): Record<string, string> {
 	const merged = identityHeaders();

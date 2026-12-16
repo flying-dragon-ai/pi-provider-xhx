@@ -1,6 +1,22 @@
 # Changelog
 
 
+## [1.3.0] - 2026-12-16
+
+- `x-client-platform` is `desktop-windows`, not `desktop-windows-x64`. The 1.3.2 bundle's
+  `resolveDesktopClientPlatform('win32')` returns the bare form; the `-x64` suffix was a
+  1.1.9-era value that the current client cannot produce.
+- `docs/fingerprint.json` records the official 1.3.2 request field by field, with the provenance
+  of every value: `bundle` (read out of the client's own `app.asar`), `capture` (seen on a real
+  1.3.2 request), or `inferred` (reasoned from the bundle but not directly observed).
+- `npm run verify:fingerprint` is the one-to-one check. It boots a recording HTTP server, runs the
+  real `streamXhx` and `fetchCatalog` paths against it, and diffs the captured request against the
+  spec: every expected header, every forbidden header, and the body fields. Each row prints its
+  provenance, so an inferred field is visible as inferred instead of passing silently.
+  `-- --live` replays the same request at the real gateway and fails on a non-2xx or a
+  `200109`/`200108` verdict. It runs inside `autoresearch.checks.sh`, so drift fails the gate.
+- Verified: 37 fields match, and the replayed request answers HTTP 200 on the live gateway.
+
 ## [1.2.0] - 2026-12-16
 
 - Chat requests now carry the identity desktop 1.3.2 actually sends. The 1.1.9 Python-agent
