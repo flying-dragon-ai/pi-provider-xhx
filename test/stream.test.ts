@@ -147,7 +147,7 @@ describe("streamXhx", () => {
 		expect(request?.headers["x-raccoon-session-id"]).toMatch(/^sess-0-[0-9a-f]{8}$/);
 	});
 
-	it("sends raccoon_thinking for the selected level", async () => {
+	it("sends raccoon_thinking_level for the selected level", async () => {
 		const thinkingModel = model({
 			reasoning: true,
 			thinkingLevelMap: { off: "level_1", minimal: "level_1", low: "level_1", medium: "level_3", high: "level_5", xhigh: "level_5", max: "level_5" },
@@ -155,7 +155,9 @@ describe("streamXhx", () => {
 		await collect(streamXhx(thinkingModel, userContext, { apiKey: mock.validAccessToken(), reasoning: "medium" }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
 		const body = JSON.parse(request?.body ?? "{}") as Record<string, unknown>;
-		expect(body.raccoon_thinking).toBe("level_3");
+		expect(body.raccoon_thinking_level).toBe("level_3");
+		// The catalog key is not a request field: sending it is silently ignored.
+		expect(body.raccoon_thinking).toBeUndefined();
 	});
 
 	it("sends the model's floor when no level is selected", async () => {
@@ -166,7 +168,7 @@ describe("streamXhx", () => {
 		await collect(streamXhx(thinkingModel, userContext, { apiKey: mock.validAccessToken() }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
 		const body = JSON.parse(request?.body ?? "{}") as Record<string, unknown>;
-		expect(body.raccoon_thinking).toBe("level_1");
+		expect(body.raccoon_thinking_level).toBe("level_1");
 	});
 
 	it("assembles tool calls", async () => {
@@ -258,7 +260,7 @@ describe("streamXhx", () => {
 		expect(final?.errorMessage).not.toContain("问题反馈");
 	});
 
-	it("keeps the bound device id off the official 1.1.9 chat path", async () => {
+	it("keeps the bound device id off the official 1.3.2 chat path", async () => {
 		const store = process.env.XHX_DEVICE_STORE;
 		expect(store).toBeTruthy();
 		writeFileSync(store!, JSON.stringify({ "7591340": { clientDeviceId: "device-under-test" } }));

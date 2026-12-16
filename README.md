@@ -25,7 +25,7 @@ A pi extension that connects pi to **小浣熊** — the `xiaohuanxiong.com` web
 | --- | --- |
 | 🔐 **One-shot OAuth** | Browser loopback login — sign in once, nothing to copy |
 | 📡 **Live catalog** | Models fetched from the gateway on every session start, with a built-in fallback list |
-| 🧠 **Thinking levels** | pi's thinking levels mapped onto the gateway's `raccoon_thinking` levels |
+| 🧠 **Thinking levels** | pi's thinking levels mapped onto the gateway's `raccoon_thinking_level` values |
 | 🖼️ **Multimodal** | Text + image input via OpenAI `content` arrays |
 | 💰 **Zero USD cost** | The gateway bills in points, not per-token USD |
 | 🛡️ **Validated responses** | Business errors, malformed payloads, and filtered responses become explicit errors |
@@ -96,7 +96,7 @@ The access token is a JWT. The extension reads `exp`, schedules an early refresh
 
 The catalog is live: `GET llm/v2/model_catalog` on every session start, filtered to `visible` entries. Model ids are the upstream ids — the gateway does no aliasing.
 
-A seven-model fallback list (the current live catalog) is registered at load time and restored whenever a catalog fetch fails, so the model list never goes empty mid-session.
+A nine-model fallback list (the current live catalog) is registered at load time and restored whenever a catalog fetch fails, so the model list never goes empty mid-session. In the repository, `npm run check:upstream` diffs it against the live catalog and names every model that was added, dropped, or re-limited.
 
 | | |
 | --- | --- |
@@ -125,11 +125,11 @@ repeats). Twelve requests at a 100K budget produced no risk-control block, so th
 not buying anything.
 | Input | text and images (OpenAI multimodal `content` arrays) |
 | Cost | zero — the gateway bills in points, not USD per token |
-| Thinking | `raccoon_thinking`, mapped from pi's thinking level (see below) |
+| Thinking | `raccoon_thinking_level`, mapped from pi's thinking level (see below) |
 
 ### Thinking levels
 
-The catalog describes each model's thinking control under `params.raccoon_thinking`: the levels it accepts (`level_1` … `level_5`, sometimes a subset) and whether `off` is allowed. The extension maps pi's thinking levels onto those values and sends the result as the `raccoon_thinking` request field:
+The catalog describes each model's thinking control under `params.raccoon_thinking`: the levels it accepts (`level_1` … `level_5`, sometimes a subset) and whether `off` is allowed. That key only *describes* the capability — the request field is the top-level `raccoon_thinking_level`, and sending `raccoon_thinking` instead is silently ignored (the gateway answers 200 with no reasoning at all). The extension maps pi's thinking levels onto those values and sends the result as `raccoon_thinking_level`:
 
 | pi level | three-level model | five-level model |
 | --- | :---: | :---: |
@@ -172,7 +172,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 
 ### Official-client identity
 
-Chat requests match the **official desktop client 1.1.9 built-in Python agent**, not the older
+Chat requests match the **official desktop client 1.3.2 built-in Python agent**, not the older
 web/relay chain. The upstream expects all three identity groups together: the Python SDK
 fingerprint, agent session correlation, and desktop identity.
 
@@ -194,7 +194,7 @@ X-RACCOON-Title: codex
 X-RACCOON-Call-Kind: main
 x-client-name: @raccoon/office-desktop
 x-client-platform: desktop-windows-x64
-x-client-version: v1.1.9
+x-client-version: v1.3.2
 x-client-os-version: 10.0.<Windows build>
 x-client-channel: official
 X-Org-Code: <only for organization accounts>
@@ -210,7 +210,7 @@ for personal accounts instead of being sent empty.
 Device binding remains a separate **control-plane** concern, and that plane reports the Electron
 shell's browser user agent instead of Node's `undici` default. `/xhx-bind` and the session-start
 heartbeat still use the stored `client_device_id` for trusted-device state and the daily grant.
-The official 1.1.9 chat path does **not** send `x-client-device-id`, so model calls no longer mix
+The official 1.3.2 chat path does **not** send `x-client-device-id`, so model calls no longer mix
 that control-plane identity into the Python-agent fingerprint.
 
 The session id is derived from pi's own conversation id, so it survives context compaction and
@@ -316,7 +316,7 @@ What the current test suite and earlier end-to-end runs cover:
 
 - The gateway's "upload a file" entry point (upload to the Raccoon side, then reference it) is not implemented; images go inline as `data:` URLs.
 - Image input is declared for every catalog model. Models that do not accept images answer with an upstream error rather than being hidden from the picker.
-- Thinking is requested through the catalog's `raccoon_thinking` levels; vendor-specific `reasoning_effort`, `thinking`, and `enable_thinking` fields are not sent.
+- Thinking is requested through the catalog's `raccoon_thinking_level` values; vendor-specific `reasoning_effort`, `thinking`, and `enable_thinking` fields are not sent.
 - Upstream model behaviour, quotas, and risk controls can change without notice.
 
 ---
@@ -338,7 +338,7 @@ The callback URL came from an earlier login attempt. Start the login again and p
 </details>
 
 <details>
-<summary><b>The model list is the seven-model fallback</b></summary>
+<summary><b>The model list is the nine-model fallback</b></summary>
 
 The catalog fetch failed. `/xhx` shows the origin and auth source; a 401 there means the token is dead, a timeout means the network.
 
@@ -394,12 +394,12 @@ request was sent. The message names the remaining time, the local time the park 
 request shape that will be used afterwards.
 
 The specific trigger fixed in 1.0.4 was an incomplete client fingerprint: chat used the old
-browser/relay shape instead of the official 1.1.9 Python-agent shape. See
+browser/relay shape instead of the official 1.3.2 Python-agent shape. See
 [Official-client identity](#official-client-identity). An already-issued restriction still has to
 expire; correcting the headers prevents new mismatched requests but does not lift it early.
 </details>
 
-The extension sends the official 1.1.9 chat identity: the Python SDK fingerprint, stable session and per-request turn ids, desktop identity, and the classic completion body. It still cannot hide the workload: a long agent session sends far more tokens than a human chatting in the app, and pi's system prompt is not the office assistant's. A consumer account can still be flagged for usage patterns even with the correct request shape.
+The extension sends the official 1.3.2 chat identity: the Python SDK fingerprint, stable session and per-request turn ids, desktop identity, and the classic completion body. It still cannot hide the workload: a long agent session sends far more tokens than a human chatting in the app, and pi's system prompt is not the office assistant's. A consumer account can still be flagged for usage patterns even with the correct request shape.
 
 ---
 

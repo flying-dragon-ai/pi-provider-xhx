@@ -50,4 +50,47 @@ describe.skipIf(token === "")("live gateway", () => {
 			.join("");
 		expect(text.toLowerCase()).toContain("ok");
 	}, 60_000);
+
+	/**
+	 * The thinking field is the one thing a mock cannot prove: the gateway
+	 * silently ignores a wrong field name and answers 200 with no reasoning.
+	 * `sn-sensenova-6-9-flash` defaults to `off`, so a thinking block can only
+	 * appear when `raccoon_thinking_level` actually reached the model.
+	 */
+	it("gets reasoning back when a thinking level is selected", async () => {
+		const thinkingModel: Model<"openai-completions"> = {
+			...model(),
+			id: "sn-sensenova-6-9-flash",
+			name: "SenseNova-6.9-Flash",
+			reasoning: true,
+			thinkingLevelMap: {
+				off: "off",
+				minimal: "level_1",
+				low: "level_1",
+				medium: "level_3",
+				high: "level_5",
+				xhigh: "level_5",
+				max: "level_5",
+			},
+			contextWindow: 1_000_000,
+			maxTokens: 100_000,
+		};
+		const context = normalizeContext({
+			messages: [{ role: "user", content: "用一句话解释什么是快速排序。", timestamp: Date.now() }],
+		});
+
+		let final: { stopReason?: string; errorMessage?: string; content?: unknown[] } | undefined;
+		for await (const event of streamXhx(thinkingModel, context, { apiKey: token, reasoning: "high", maxTokens: 2048 })) {
+			if (event.type === "done" || event.type === "error") {
+				final = event.type === "done" ? event.message : event.error;
+			}
+		}
+
+		expect(final?.errorMessage ?? "").toBe("");
+		const thinking = (final?.content ?? [])
+			.filter((part): part is { type: "thinking"; thinking: string } => (part as { type: string }).type === "thinking")
+			.map((part) => part.thinking)
+			.join("");
+		expect(thinking.trim()).not.toBe("");
+	}, 120_000);
 });

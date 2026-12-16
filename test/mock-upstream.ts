@@ -29,7 +29,7 @@ export interface MockOptions {
 	/** Shape of the chat stream: normal, empty, malformed, unicode, or truncate. */
 	/** Shape of the chat answer: normal, empty, malformed, noisy, unicode, truncate, blocked, or restricted. */
 	chatMode?: "normal" | "empty" | "malformed" | "noisy" | "unicode" | "truncate" | "blocked" | "restricted";
-	/** Enforce the official 1.1.9 desktop Python-agent chat fingerprint. */
+	/** Enforce the official 1.3.2 desktop Python-agent chat fingerprint. */
 	enforceOfficialChatIdentity?: boolean;
 	/** Answer a streaming request with the upstream's broken-stream JSON error. */
 	streamBroken?: boolean;
@@ -96,7 +96,7 @@ const DEFAULT_CATALOG = {
 				models: [
 					{
 						name: "sn-glm-5-3-flash",
-						description: "glm-5.3-flash",
+						description: "GLM-5.3-Flash",
 						display_description: "GLM-5.3 Flash",
 						tags: ["fast"],
 						context_window: 131072,
@@ -117,13 +117,13 @@ const DEFAULT_CATALOG = {
 					},
 					{
 						name: "sn-kimi-k3",
-						description: "kimi-k3",
+						description: "Kimi-K3",
 						display_description: "Kimi K3",
 						params: { context_window: 262144, max_tokens: 16384 },
 					},
-					{ name: "sn-glm-5-3-flash", description: "duplicate", display_description: "Duplicate" },
-					{ name: "", description: "nameless" },
-					{ name: "raccoon-internal", description: "internal", visible: false },
+					{ name: "sn-glm-5-3-flash", description: "Duplicate", display_description: "Duplicate" },
+					{ name: "", description: "Nameless" },
+					{ name: "raccoon-internal", description: "Internal", visible: false },
 				],
 			},
 		],
@@ -149,7 +149,7 @@ const OFFICIAL_CHAT_REQUIREMENTS: { header: string; value?: RegExp }[] = [
 	{ header: "x-raccoon-call-kind", value: /^main$/ },
 	{ header: "x-client-name", value: /^@raccoon\/office-desktop$/ },
 	{ header: "x-client-platform", value: /^desktop-windows-x64$/ },
-	{ header: "x-client-version", value: /^v1\.1\.9$/ },
+	{ header: "x-client-version", value: /^v1\.3\.2$/ },
 	{ header: "x-client-os-version", value: /^10\.0\.\d+$/ },
 	{ header: "x-client-channel", value: /^official$/ },
 	{ header: "x-stainless-retry-count", value: /^0$/ },

@@ -1,0 +1,87 @@
+# Upstream tracking
+
+The gateway is undocumented and changes without notice. This file records where the
+information comes from, what was true when it was last checked, and how to re-check it.
+
+Two kinds of entry appear below, and they are not interchangeable:
+
+- **measured** — verified against the live gateway from this repository. The command or
+  test that produced it is named.
+- **reported** — taken from an upstream project's notes. Useful, but it is someone else's
+  capture of someone else's account, and it can be wrong or stale.
+
+## Sources
+
+| Source | What it is | Why it is watched | Last seen |
+| --- | --- | --- | --- |
+| `rsfree/xhx2api` | Go gateway, the most actively maintained reverse-engineering of this surface | `AGENTS.md` is a table of measured facts with dates and the code that implements each one; `internal/upstream/` is the reference for request shapes | 2026-12-16 (`87e2b02`) |
+| `haoxinyu1/xiaohuanxiong2api` | The original Go proxy this extension replaced | Slow-moving baseline for endpoints and auth | 2026-10-09 (`02d2ef1`) |
+| `misakano7545/xiaohuanxiong2api-panel` | Fork of the above with an admin panel | Panel-side account handling; lags the main line | 2026-11-01 (`0a13c1a`) |
+| `aimod-cc/Agent2API` | Desktop app that wraps coding agents against several providers | Tracks client versions and model aliases; its `model_rules/seeds.rs` still aliases the retired `sn-deepseek-v4-1-flash` | 2026-12-16 (`f79d050`, v3.7.1 — UI only) |
+| `Coding2API` | Named in the operator's list, not resolvable at `aimod-cc/Coding2API` or `Coding2API/Coding2API` | The 200109 recovery window in `src/stream.ts` cites it (2026-12-07) | — |
+
+GitHub's REST API is rate-limited to 60 requests/hour unauthenticated and this host shares
+an egress IP, so `api.github.com` answers 403 most of the time. `git ls-remote` and
+`git clone --depth 1` are not subject to that limit and are what the checks below use.
+
+## What to watch
+
+1. **The model catalog.** Ids, context windows, output budgets, thinking ladders, and which
+   models are visible. This is the one that goes stale silently — the extension ships a
+   fallback list that is only replaced after a successful fetch.
+2. **The thinking request field.** `raccoon_thinking_level` (top level). A wrong name is
+   accepted with HTTP 200 and no reasoning, so nothing fails loudly.
+3. **The client version.** `x-client-version` on both the control plane and the chat path.
+4. **Risk-control codes.** `200109` (account lock) and `200108` (flagged account) decide
+   whether a turn is retried, parked, or reported.
+5. **Endpoint routing.** Streaming on `/llm/v2`, non-streaming on `/llm/v1`.
+
+## Verified facts
+
+### Measured here (2026-12-16)
+
+| Fact | Evidence |
+| --- | --- |
+| The catalog serves 12 entries, 9 of them `visible`; the three `raccoon-*` entries are the app's internal routing aliases and stay hidden | `catalog-live.json`, `npm run check:upstream` |
+| `raccoon_thinking_level` is the request field; `raccoon_thinking` is ignored | same prompt, `sn-sensenova-6-9-flash`: `raccoon_thinking: "level_5"` → 0 `reasoning_content` frames, `raccoon_thinking_level: "level_5"` → 12 |
+| Omitting the field leaves the model at its catalog `default_level` (this model: `off`, no reasoning) | same probe with no field → 0 reasoning frames |
+| `v1.3.2` is accepted on the catalog, on `/llm/v2` streaming, and on `/llm/v1` non-streaming | probe with the full chat fingerprint at both versions, all HTTP 200 |
+| The extension's real stream path returns reasoning once a level is selected | `XHX_ACCESS_TOKEN=… npx vitest run test/manual/live.test.ts` |
+
+### Reported by `rsfree/xhx2api` (not re-verified here)
+
+| Fact | Consequence for this extension |
+| --- | --- |
+| `200109` is an account-level risk lock (~7 h), not rate limiting; retrying does not help and adds flagged traffic | already handled: the account is parked locally (`src/stream.ts`) |
+| `429` is a per-account instantaneous gate that clears in ~2 s | the 400 ms `XHX_MIN_INTERVAL_MS` spacing and the in-place retry cover this |
+| Non-streaming requests belong on `/llm/v1`; `/llm/v2` streaming is the only working stream | already the routing in `src/stream.ts` |
+| Since 2026-12-16 the gateway no longer injects a thinking level of its own; the official client sends none and lets `default_level` decide | the extension always sends an explicit level, which is forwarded verbatim |
+| `max_tokens` accepted range varies per model and the 400 body names it | already handled: the range is parsed and the request retried inside it |
+| `sn-kimi-k3-1-pro` only accepts `top_p=0.95` and `presence_penalty`/`frequency_penalty` of 0 | the extension sends none of the three, so it is unaffected |
+| `sn-minimax-m4` requires thinking: `reasoning_effort=none` / `thinking.type=disabled` are rejected with `2013` | the extension sends neither field; for a model that cannot disable thinking the map floors `off` at `level_1` |
+| `sn-minimax-m4` validates tool-call history strictly (six `2013` variants for mismatched ids) | pi emits paired ids, so this has not been observed here; a `2013` on a tool turn points at the transcript, not the transport |
+| The official desktop build is 1.3.2; its local-agent page identifies as `raccoon-work` / `desktop-macos` | the chat path still uses `@raccoon/office-desktop` (that is what `rsfree` sends on chat too); only the version was bumped |
+| The daily 300-point grant became a manual claim with an Aliyun captcha in v1.3.0 | the extension never claimed to grant points: `/xhx-checkin` reads the ledger and reports what actually landed |
+
+## Re-checking
+
+```bash
+# 1. Model list drift against the live catalog (exit 1 = update src/models.ts)
+npm run check:upstream
+
+# 2. Upstream repositories, newest first
+git ls-remote --heads --tags https://github.com/rsfree/xhx2api.git | tail -5
+git ls-remote --heads https://github.com/haoxinyu1/xiaohuanxiong2api.git
+
+# 3. The facts that only a real request can settle
+XHX_ACCESS_TOKEN=… npx vitest run test/manual/live.test.ts
+```
+
+`HTTPS_PROXY=http://127.0.0.1:10809` plus `NODE_USE_ENV_PROXY=1` is required on this host:
+Node's `fetch` does not read `HTTPS_PROXY` on its own.
+
+## Change log of this file
+
+- **2026-12-16** — first version. Catalog refreshed (4 added, 2 dropped, 2 re-limited),
+  thinking field corrected to `raccoon_thinking_level`, client version bumped to `v1.3.2`,
+  `scripts/check-upstream.mjs` added.

@@ -20,9 +20,13 @@ import { describeError } from "./errors.ts";
 /**
  * Thinking control, as the catalog describes it under `params.raccoon_thinking`.
  *
- * The gateway takes a `raccoon_thinking` request field whose values are the
- * `display_levels` entries (`level_1` … `level_5`). `can_disable` says whether
- * `"off"` is accepted; when it is false the lowest level is the floor.
+ * The gateway takes a top-level `raccoon_thinking_level` request field whose
+ * values are the `display_levels` entries (`level_1` … `level_5`). The catalog
+ * key `params.raccoon_thinking` only *describes* the capability — sending it as
+ * a request field is silently ignored (measured 2026-12-16: `raccoon_thinking`
+ * produced no `reasoning_content`, `raccoon_thinking_level` produced 12 frames
+ * on the same prompt). `can_disable` says whether `"off"` is accepted; when it
+ * is false the lowest level is the floor.
  */
 export interface ThinkingConfig {
 	supported: boolean;
@@ -69,7 +73,10 @@ function normalizeEntry(raw: unknown): CatalogEntry | undefined {
 
 	const codename = asString(entry.description);
 	const displayDescription = asString(entry.display_description);
-	const name = truncate(displayDescription, 64) || codename || id;
+	// The picker shows `name`. The codename ("GLM-5.4") is what the official app
+	// labels a model with; `display_description` is a sentence about it, which is
+	// unreadable in a one-line list.
+	const name = truncate(codename, 64) || truncate(displayDescription, 64) || id;
 	const description = displayDescription || codename;
 
 	const params = asRecord(entry.params);
@@ -179,7 +186,7 @@ export function toModelConfigs(entries: CatalogEntry[], baseUrl = llmBase()): Pr
 }
 
 /**
- * Map pi's thinking levels onto the gateway's `raccoon_thinking` values.
+ * Map pi's thinking levels onto the gateway's `raccoon_thinking_level` values.
  *
  * The catalog lists the levels a model accepts (`level_1` … `level_5`, sometimes
  * a subset). `off` is only offered when the model says it can be disabled;

@@ -42,6 +42,24 @@ describe("parseCatalog", () => {
 		expect(entries[2]?.visible).toBe(false);
 	});
 
+	it("labels a model with its codename, not the description sentence", () => {
+		const entries = parseCatalog({
+			categories: [
+				{
+					models: [
+						{
+							name: "sn-glm-5-4",
+							description: "GLM-5.4",
+							display_description: "适合复杂办公任务、代码开发和调试等任务",
+						},
+					],
+				},
+			],
+		});
+		expect(entries[0]?.name).toBe("GLM-5.4");
+		expect(entries[0]?.description).toBe("适合复杂办公任务、代码开发和调试等任务");
+	});
+
 	it("accepts a payload whose root is the categories object", () => {
 		const entries = parseCatalog({ categories: [{ models: [{ name: "x" }] }] });
 		expect(entries).toHaveLength(1);

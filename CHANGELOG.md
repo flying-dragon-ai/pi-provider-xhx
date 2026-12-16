@@ -1,6 +1,34 @@
 # Changelog
 
 
+## [1.1.0] - 2026-12-16
+
+- Thinking control now reaches the model. The request field is the top-level
+  `raccoon_thinking_level`; `raccoon_thinking` is the *catalog* key that describes the
+  capability, and the gateway silently ignores it as a request field. Measured on the live
+  gateway with the same prompt: `raccoon_thinking: "level_5"` returned 0 `reasoning_content`
+  frames, `raccoon_thinking_level: "level_5"` returned 12. Every thinking level the extension
+  reported until now was a level the model never received.
+- Fallback catalog refreshed against the live catalog (2026-12-16): nine visible models.
+  Added `sn-sensenova-6-9-flash`, `sn-minimax-m4`, `sn-glm-5-4`, `sn-deepseek-v4-1-flash-1214`;
+  dropped `sn-glm-5-3` and `sn-sensenova-6-8-flash` (no longer served); corrected
+  `sn-sensenova-6-8-flash-lite` to 262 144 / 65 536 and `sn-minimax-m4` to a 262 144 output
+  budget.
+- The model picker shows the codename (`GLM-5.4`) instead of the catalog's
+  `display_description` sentence (`适合复杂办公任务、代码开发和调试等任务`), which is what the
+  official app labels a model with and what fits on one line. The sentence is kept as the
+  entry's description.
+- Client identity reports `v1.3.2`, the current official desktop build, on both the control
+  plane and the chat path. The Python-agent fingerprint (`AsyncOpenAI/Python 2.8.0` and the
+  `X-Stainless-*` set) is unchanged: there is no capture of the 1.3.2 agent, and the SDK
+  version does not track the app version.
+- `npm run check:upstream` (`scripts/check-upstream.mjs`) fetches the live catalog, bundles
+  `src/models.ts` and `src/catalog.ts` so it compares against the real code, and prints every
+  model that was added, dropped, or re-limited. Exit code 1 on drift, so it can gate a release.
+- `test/manual/live.test.ts` gained a second case that asserts reasoning actually comes back
+  when a level is selected — the one thing a mock cannot prove, since a wrong field name still
+  answers 200.
+
 ## [1.0.5] - 2026-12-09
 
 - The local cooldown no longer impersonates the upstream. It used to throw

@@ -53,7 +53,7 @@ describe("official desktop agent chat headers", () => {
 			"X-RACCOON-Call-Kind": "main",
 			"x-client-name": "@raccoon/office-desktop",
 			"x-client-platform": "desktop-windows-x64",
-			"x-client-version": "v1.1.9",
+			"x-client-version": "v1.3.2",
 			"x-client-os-version": "10.0.22631",
 			"x-client-channel": "official",
 			"X-Stainless-Retry-Count": "0",
@@ -133,7 +133,7 @@ describe("official desktop agent chat headers", () => {
 		expect(headers["X-Client-Page"]).toBeUndefined();
 		expect(headers["X-Stainless-Raw-Response"]).toBeUndefined();
 		expect(headers["User-Agent"]).toBe("AsyncOpenAI/Python 2.8.0");
-		expect(headers["x-client-version"]).toBe("v1.1.9");
+		expect(headers["x-client-version"]).toBe("v1.3.2");
 		expect(headers["x-custom"]).toBe("kept");
 	});
 
@@ -223,7 +223,7 @@ describe("200109 reproduction against a strict upstream", () => {
 		expect(result.stopReason).toBe("stop");
 		const fixed = mock.requests.filter((request) => request.path.endsWith("/chat/completions"))[1];
 		expect(fixed?.headers["user-agent"]).toBe("AsyncOpenAI/Python 2.8.0");
-		expect(fixed?.headers["x-client-version"]).toBe("v1.1.9");
+		expect(fixed?.headers["x-client-version"]).toBe("v1.3.2");
 		expect(fixed?.headers["x-client-device-id"]).toBeUndefined();
 		expect(fixed?.headers["x-raccoon-session-id"]).toMatch(/^sess-0-[0-9a-f]{8}$/);
 		expect(fixed?.headers["x-client-os-version"]).toMatch(/^10\.0\.\d+$/);
@@ -245,7 +245,7 @@ describe("200109 reproduction against a strict upstream", () => {
 		for (const call of calls) {
 			expect(call.headers["user-agent"]).toBe("AsyncOpenAI/Python 2.8.0");
 			expect(call.headers["x-stainless-package-version"]).toBe("2.8.0");
-			expect(call.headers["x-client-version"]).toBe("v1.1.9");
+			expect(call.headers["x-client-version"]).toBe("v1.3.2");
 			expect(call.headers["x-raccoon-session-id"]).toMatch(/^sess-0-[0-9a-f]{8}$/);
 		}
 		expect(calls[0]?.headers["x-raccoon-session-id"]).toBe(calls[1]?.headers["x-raccoon-session-id"]);

@@ -3,7 +3,7 @@
  *
  * The 200109 verdict names "non-official client access" explicitly, and the
  * request that reaches `/llm/v2/chat/completions` has to be a shape the official
- * client can actually produce. Desktop 1.1.9 does not send model calls from the
+ * client can actually produce. Desktop 1.3.2 does not send model calls from the
  * Electron/relay layer; its built-in Python agent (`box-agent-acp`) sends them
  * through `openai` Python SDK 2.8.0 + httpx. That request therefore carries
  * three groups at once, and any one group alone is a shape the real client
@@ -28,8 +28,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { platform } from "node:os";
 import { jwtUserId } from "./jwt.ts";
 
-/** Chat path client version; the official desktop bundle is 1.1.9. */
-const CHAT_CLIENT_VERSION = "v1.1.9";
+/** Chat path client version; the official desktop bundle is 1.3.2. */
+const CHAT_CLIENT_VERSION = "v1.3.2";
 
 /** Python SDK version bundled with the desktop client's agent. */
 const SDK_VERSION = "2.8.0";
@@ -59,7 +59,7 @@ const BODY_SESSION_KEYS = [
 /**
  * Header names that never belong on the chat path. `X-Request-Id` belongs to
  * the mobile/web relay chain, `x-client-device-id` has no server-side account
- * device on this chain (official 1.1.9 sends none), and the Stainless helper
+ * device on this chain (official 1.3.2 sends none), and the Stainless helper
  * headers are not sent by the real client.
  */
 const PROHIBITED_CHAT_HEADERS = new Set([
@@ -261,7 +261,7 @@ export interface ChatHeadersInput {
 }
 
 /**
- * Assemble the official 1.1.9 chat header set, in wire order:
+ * Assemble the official 1.3.2 chat header set, in wire order:
  * content negotiation, SDK fingerprint, authorization, async flag, agent
  * correlation, desktop identity, optional org code, retry bookkeeping.
  */
