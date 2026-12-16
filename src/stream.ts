@@ -120,9 +120,14 @@ function requestSignal(signal: AbortSignal | undefined, timeoutMs: number): Abor
 function thinkingValue(model: Model<Api>, level: SimpleStreamOptions["reasoning"]): string | undefined {
 	const map = model.thinkingLevelMap;
 	if (!map) return undefined;
-	// pi has no "off" level: an absent level means the user turned thinking off,
-	// so the model's own off value (or its floor) is what gets sent.
-	const mapped = level ? map[level] : map.off;
+	// pi has no "off" level: an absent level means the user turned thinking off.
+	// The official client's rule (1.3.2, `stripReservedLocalAgentMeta`): send an
+	// explicit "off" only when the model can disable thinking, because omitting
+	// the field delegates to a gateway default that may enable reasoning. For a
+	// model that cannot disable it, omit the field and let `default_level` apply —
+	// sending the floor instead is a shape the client never produces.
+	if (!level) return map.off === "off" ? "off" : undefined;
+	const mapped = map[level];
 	return typeof mapped === "string" && mapped !== "" ? mapped : undefined;
 }
 
@@ -366,7 +371,7 @@ function describeFailure(error: unknown, timeoutMs: number): string {
 	// sent; appending the upstream explanation would contradict it.
 	if (error instanceof AccountParkedError) return message;
 	if (message.includes("200109")) {
-		return `${message}\n\nThe gateway's risk control has temporarily restricted this account for abnormal usage or non-official client access. The restriction lifts on its own after a few hours and cannot be appealed early. Retrying inside that window only adds flagged traffic — wait it out, or sign in with another account.\n\nSince 1.0.4 the chat request carries the official desktop 1.3.2 Python-agent fingerprint, so a restriction raised by the old half-fingerprint request cannot recur. A block that is still active was issued before the fix and has to expire on its own.`;
+		return `${message}\n\nThe gateway's risk control has temporarily restricted this account for abnormal usage or non-official client access. The restriction lifts on its own after a few hours and cannot be appealed early. Retrying inside that window only adds flagged traffic — wait it out, or sign in with another account.\n\nSince 1.2.0 the chat request carries the official desktop 1.3.2 identity, so a restriction raised by an older half-fingerprint request cannot recur. A block that is still active was issued before the fix and has to expire on its own.`;
 	}
 	if (message.includes("200108")) {
 		return `${message}\n\nThe gateway has flagged this account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time: open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction — or sign in with another account.`;
@@ -493,7 +498,7 @@ class AccountParkedError extends Error {
 				`（约 ${new Date(Date.now() + remainingMs).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} 解除）。\n\n` +
 				"上一次请求被上游以 200109 拒绝，账号级限制期间继续请求只会增加被标记的流量，所以本地先停手。" +
 				"换号（/login xhx）或等窗口结束；要立刻重试可设 XHX_RESTRICTION_COOLDOWN_MS=0。\n\n" +
-				"解除后发出的请求形态：官方桌面端 1.3.2 Python Agent（AsyncOpenAI/Python 2.8.0）。",
+				"解除后发出的请求形态：官方桌面端 1.3.2（raccoon-work / Electron 41.0.1）。",
 		);
 		this.name = "AccountParkedError";
 	}
@@ -784,7 +789,6 @@ function buildBody(
 		messages: toOpenAIMessages(normalized.messages),
 		stream,
 		max_tokens: budget,
-		verbose: true,
 	};
 	if (tools.length > 0) {
 		body.tools = toOpenAITools(tools);
@@ -821,8 +825,6 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
 	await throttle(ctx.options?.signal, ctx.options?.env);
 	const headers = chatHeaders({
 		apiKey: ctx.apiKey,
-		body: payload,
-		sessionId: ctx.options?.sessionId,
 		headers: ctx.extraHeaders,
 		env: ctx.options?.env,
 	});

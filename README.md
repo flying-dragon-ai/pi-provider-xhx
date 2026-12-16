@@ -172,51 +172,40 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 
 ### Official-client identity
 
-Chat requests match the **official desktop client 1.3.2 built-in Python agent**, not the older
-web/relay chain. The upstream expects all three identity groups together: the Python SDK
-fingerprint, agent session correlation, and desktop identity.
+Chat requests carry the **official desktop client 1.3.2 identity**. Desktop 1.3.2 no longer sends
+model calls from a Python agent: the `box-agent-acp` runtime that ships beside it contains no
+`chat/completions` string at all, and the app bundles the OpenAI JavaScript stack instead
+(`@ai-sdk/openai` 1.3.24 over `openai` 4.104.0). What 1.3.2 puts on a chat request is the same
+desktop identity it puts on every other request.
 
 ```text
 Content-Type: application/json
 Accept: application/json
-User-Agent: AsyncOpenAI/Python 2.8.0
-X-Stainless-Lang: python
-X-Stainless-Package-Version: 2.8.0
-X-Stainless-OS: Windows
-X-Stainless-Arch: x64
-X-Stainless-Runtime: CPython
-X-Stainless-Runtime-Version: 3.12.13
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36
 Authorization: Bearer <token>
-X-Stainless-Async: async:asyncio
-X-RACCOON-Session-ID: sess-0-<stable 8-hex conversation id>
-X-RACCOON-Turn-ID: <fresh UUID v4 for every HTTP request>
-X-RACCOON-Title: codex
-X-RACCOON-Call-Kind: main
-x-client-name: @raccoon/office-desktop
+x-client-name: raccoon-work
 x-client-platform: desktop-windows-x64
-x-client-version: v1.3.2
+x-client-version: 1.3.2
 x-client-os-version: 10.0.<Windows build>
 x-client-channel: official
 X-Org-Code: <only for organization accounts>
-X-Stainless-Retry-Count: 0
-X-Stainless-Read-Timeout: 1200.0
 ```
 
-The old shape — a Chrome user agent plus only the four `x-client-*` headers — is a half
-fingerprint that the official client cannot produce, which is the specific mismatch behind
-`200109`. Relay-only headers such as `X-Request-Id` are filtered, and `X-Org-Code` is omitted
-for personal accounts instead of being sent empty.
+`raccoon-work` is the app's `clientName` from its own `package.json`, not the npm package name
+(`@raccoon/office-desktop`). The 1.1.9 Python-agent fingerprint — `AsyncOpenAI/Python 2.8.0`, the
+`X-Stainless-*` set, `X-RACCOON-Session-ID` / `Turn-ID` / `Title` — is gone: none of those strings
+exist anywhere in the 1.3.2 bundle, so sending them is a shape the current official client cannot
+produce. Relay-only headers such as `X-Request-Id` are filtered, and `X-Org-Code` is omitted for
+personal accounts instead of being sent empty.
 
-Device binding remains a separate **control-plane** concern, and that plane reports the Electron
-shell's browser user agent instead of Node's `undici` default. `/xhx-bind` and the session-start
-heartbeat still use the stored `client_device_id` for trusted-device state and the daily grant.
-The official 1.3.2 chat path does **not** send `x-client-device-id`, so model calls no longer mix
-that control-plane identity into the Python-agent fingerprint.
+Device binding remains a separate **control-plane** concern. It reports the same Electron agent and
+the same `raccoon-work` identity; `/xhx-bind` and the session-start heartbeat use the stored
+`client_device_id` for trusted-device state and the daily grant. The chat path does not send
+`x-client-device-id`, so model calls never mix control-plane state into the request.
 
-The session id is derived from pi's own conversation id, so it survives context compaction and
-stays distinct between sessions; the turn id is fresh for every HTTP attempt, including the v1
-fallback. `RACCOON_CLIENT_OS_VERSION` overrides the reported build; otherwise the extension reads
-the Windows build number once and falls back to `10.0.22631`.
+`RACCOON_CLIENT_OS_VERSION` overrides the reported build; otherwise the extension reads the Windows
+build number once and falls back to `10.0.22631`.
+
 `XHX_ACCESS_TOKEN` is enough to start using the provider without the login flow:
 
 ```bash
@@ -302,7 +291,7 @@ XHX_ORIGIN=http://127.0.0.1:18080 XHX_ACCESS_TOKEN=<token> \
 
 What the current test suite and earlier end-to-end runs cover:
 
-- **114 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), official Python-agent chat identity and 200109 reproduction, concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
+- **114 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), official desktop chat identity and 200109 reproduction, concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
 - **A real `pi` process against the mock gateway** — text reply, tool-call round trip (pi executed `read` and sent the result back), thinking blocks, and the session-start catalog refresh.
 - **The live gateway with a real account** — `/login xhx` completed through the loopback redirect and stored an IAM JWT; a chat answered `1+1等于2。`; a tool-call round trip read a file and returned its contents; `/xhx-models` listed the seven live catalog models with their upstream descriptions; `points/v1/balance` returned the account's points.
 - **The live gateway, streaming, with a real account** — `llm/v2/chat/completions` with `stream: true` answered SSE; through the built extension the first token arrived at 3.5 s and the full answer at 5.0 s across 22 deltas. `llm/v1/chat/completions` with `stream: true` answers `{"status":{"code":9,"message":"invalid upstream stream response"}}`, which is why v1 is only used non-streaming.
@@ -394,12 +383,12 @@ request was sent. The message names the remaining time, the local time the park 
 request shape that will be used afterwards.
 
 The specific trigger fixed in 1.0.4 was an incomplete client fingerprint: chat used the old
-browser/relay shape instead of the official 1.3.2 Python-agent shape. See
+browser/relay shape instead of the official 1.3.2 desktop identity. See
 [Official-client identity](#official-client-identity). An already-issued restriction still has to
 expire; correcting the headers prevents new mismatched requests but does not lift it early.
 </details>
 
-The extension sends the official 1.3.2 chat identity: the Python SDK fingerprint, stable session and per-request turn ids, desktop identity, and the classic completion body. It still cannot hide the workload: a long agent session sends far more tokens than a human chatting in the app, and pi's system prompt is not the office assistant's. A consumer account can still be flagged for usage patterns even with the correct request shape.
+The extension sends the official 1.3.2 chat identity: the Electron agent, the `raccoon-work` client name, the desktop platform/version/build, and the classic completion body. It still cannot hide the workload: a long agent session sends far more tokens than a human chatting in the app, and pi's system prompt is not the office assistant's. A consumer account can still be flagged for usage patterns even with the correct request shape.
 
 ---
 

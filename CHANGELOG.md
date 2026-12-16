@@ -1,6 +1,35 @@
 # Changelog
 
 
+## [1.2.0] - 2026-12-16
+
+- Chat requests now carry the identity desktop 1.3.2 actually sends. The 1.1.9 Python-agent
+  fingerprint was wrong for the current client: `box-agent-acp.exe` in the 1.3.2 installer
+  contains no `chat/completions` string at all, and the app bundles the OpenAI JavaScript stack
+  (`@ai-sdk/openai` 1.3.24 over `openai` 4.104.0). `AsyncOpenAI/Python 2.8.0`, the
+  `X-Stainless-*` set, and `X-RACCOON-Session-ID` / `Turn-ID` / `Title` are gone — none of those
+  strings exist anywhere in the 1.3.2 bundle. The chat path now sends the Electron agent and the
+  `raccoon-work` client name, which is the app's own `clientName` from its `package.json`.
+- The control plane reports the same identity: the Electron user agent
+  (`raccoon-work/1.3.2 … Electron/41.0.1`) instead of a bare Chrome agent, and `raccoon-work`
+  instead of the npm package name. Verified live: catalog 200, balance 200, device bind 200 with
+  `trusted_device: true`.
+- `verbose: true` is no longer sent. It was carried over from the 0.3.2 web-client mimicry, the
+  1.3.2 body does not contain it, and an A/B against the live gateway showed no difference in the
+  response shape or the usage block.
+- The constant `X-RACCOON-Title: codex` is gone. It was not decoration: the gateway writes the
+  title into the billing ledger's `event_name`, so every turn billed as `任务消耗 · codex` while
+  the official desktop chat bills as `桌面端 LLM 对话消耗`. Measured on this account: a request
+  without the header lands in the desktop bucket.
+- Thinking levels follow the official rule, taken from the 1.3.2 bundle
+  (`stripReservedLocalAgentMeta`): send the level the user picked; when thinking is off and the
+  model can disable it, send an explicit `off`; when the model cannot disable it, omit the field
+  and let the catalog's `default_level` apply. Sending the floor for a forced-thinking model was a
+  shape the client never produces.
+- Verified live after the change: a plain turn, a turn with a selected level (reasoning arrives),
+  and the two default cases (`sn-glm-5-4` omitting the field behaves exactly like an explicit
+  `level_1`; `sn-sensenova-6-9-flash` omitting it behaves like `off`).
+
 ## [1.1.0] - 2026-12-16
 
 - Thinking control now reaches the model. The request field is the top-level

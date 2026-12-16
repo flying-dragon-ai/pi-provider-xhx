@@ -36,9 +36,9 @@ import { describeError } from "./errors.ts";
 /** Headers the official client sends on every request. */
 function identityHeaders(overrides: Record<string, string> = {}): Record<string, string> {
 	return {
-		// The control plane is the Electron shell, so it reports a browser agent.
-		// Without this the requests go out as `undici`, which no official client
-		// ever sends. The chat path has its own Python-agent agent string.
+		// The control plane is the Electron shell, so it reports the Electron agent
+		// the 1.3.2 desktop sends. Without this the requests go out as `undici`,
+		// which no official client ever sends. The chat path has its own agent.
 		"User-Agent": USER_AGENT,
 		"x-client-name": CLIENT_NAME,
 		"x-client-platform": CLIENT_PLATFORM,

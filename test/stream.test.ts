@@ -139,12 +139,13 @@ describe("streamXhx", () => {
 		expect(request?.path).toBe("/api/web/llm/v2/chat/completions");
 		expect(body.stream).toBe(true);
 		expect(body.max_tokens).toBe(100_000);
-		expect(body.verbose).toBe(true);
+		// The 1.3.2 client sends no `verbose` and no Python-agent headers.
+		expect(body.verbose).toBeUndefined();
 		expect(request?.headers.authorization).toBe(`Bearer ${mock.validAccessToken()}`);
-		expect(request?.headers["user-agent"]).toBe("AsyncOpenAI/Python 2.8.0");
+		expect(request?.headers["user-agent"]).toContain("raccoon-work/1.3.2");
 		expect(request?.headers["x-org-code"]).toBeUndefined();
-		expect(request?.headers["x-stainless-package-version"]).toBe("2.8.0");
-		expect(request?.headers["x-raccoon-session-id"]).toMatch(/^sess-0-[0-9a-f]{8}$/);
+		expect(request?.headers["x-stainless-package-version"]).toBeUndefined();
+		expect(request?.headers["x-raccoon-session-id"]).toBeUndefined();
 	});
 
 	it("sends raccoon_thinking_level for the selected level", async () => {
@@ -160,7 +161,7 @@ describe("streamXhx", () => {
 		expect(body.raccoon_thinking).toBeUndefined();
 	});
 
-	it("sends the model's floor when no level is selected", async () => {
+	it("omits the field when no level is selected and the model cannot disable thinking", async () => {
 		const thinkingModel = model({
 			reasoning: true,
 			thinkingLevelMap: { off: "level_1", minimal: "level_1", low: "level_1", medium: "level_3", high: "level_5", xhigh: "level_5", max: "level_5" },
@@ -168,7 +169,19 @@ describe("streamXhx", () => {
 		await collect(streamXhx(thinkingModel, userContext, { apiKey: mock.validAccessToken() }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
 		const body = JSON.parse(request?.body ?? "{}") as Record<string, unknown>;
-		expect(body.raccoon_thinking_level).toBe("level_1");
+		// The official client omits the field and lets the catalog default apply.
+		expect(body.raccoon_thinking_level).toBeUndefined();
+	});
+
+	it("sends an explicit off when the model can disable thinking", async () => {
+		const thinkingModel = model({
+			reasoning: true,
+			thinkingLevelMap: { off: "off", minimal: "level_1", low: "level_1", medium: "level_3", high: "level_5", xhigh: "level_5", max: "level_5" },
+		});
+		await collect(streamXhx(thinkingModel, userContext, { apiKey: mock.validAccessToken() }));
+		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
+		const body = JSON.parse(request?.body ?? "{}") as Record<string, unknown>;
+		expect(body.raccoon_thinking_level).toBe("off");
 	});
 
 	it("assembles tool calls", async () => {
@@ -805,9 +818,9 @@ describe("streamXhx", () => {
 	it("reports the official client identity on every model call", async () => {
 		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
-		expect(request?.headers["x-client-name"]).toBe("@raccoon/office-desktop");
+		expect(request?.headers["x-client-name"]).toBe("raccoon-work");
 		expect(request?.headers["x-client-platform"]).toBe("desktop-windows-x64");
-		expect(request?.headers["x-client-version"]).toMatch(/^v\d/);
+		expect(request?.headers["x-client-version"]).toBe("1.3.2");
 		expect(request?.headers["x-client-channel"]).toBe("official");
 	});
 });

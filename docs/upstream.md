@@ -19,6 +19,7 @@ Two kinds of entry appear below, and they are not interchangeable:
 | `misakano7545/xiaohuanxiong2api-panel` | Fork of the above with an admin panel | Panel-side account handling; lags the main line | 2026-11-01 (`0a13c1a`) |
 | `aimod-cc/Agent2API` | Desktop app that wraps coding agents against several providers | Tracks client versions and model aliases; its `model_rules/seeds.rs` still aliases the retired `sn-deepseek-v4-1-flash` | 2026-12-16 (`f79d050`, v3.7.1 — UI only) |
 | `Coding2API` | Named in the operator's list, not resolvable at `aimod-cc/Coding2API` or `Coding2API/Coding2API` | The 200109 recovery window in `src/stream.ts` cites it (2026-12-07) | — |
+| The official installer | `https://sta-volc.xiaohuanxiong.com/office-agent/win/商汤小浣熊-<version>-x64.exe` (357 MB, NSIS) | The only source that settles what the client actually sends. `7za x` the installer, then read `resources/app.asar` | 1.3.2, 2026-12-16 |
 
 GitHub's REST API is rate-limited to 60 requests/hour unauthenticated and this host shares
 an egress IP, so `api.github.com` answers 403 most of the time. `git ls-remote` and
@@ -47,6 +48,13 @@ an egress IP, so `api.github.com` answers 403 most of the time. `git ls-remote` 
 | Omitting the field leaves the model at its catalog `default_level` (this model: `off`, no reasoning) | same probe with no field → 0 reasoning frames |
 | `v1.3.2` is accepted on the catalog, on `/llm/v2` streaming, and on `/llm/v1` non-streaming | probe with the full chat fingerprint at both versions, all HTTP 200 |
 | The extension's real stream path returns reasoning once a level is selected | `XHX_ACCESS_TOKEN=… npx vitest run test/manual/live.test.ts` |
+| Desktop 1.3.2 has no Python chat client | `box-agent-acp.exe` in the installer contains no `chat/completions` string; the app bundles `@ai-sdk/openai` 1.3.24 over `openai` 4.104.0 and points `remoteBaseUrl` at `${gateway()}/api/web/llm/v2` |
+| The 1.3.2 client sends no `X-RACCOON-*` headers | `x-raccoon-session-id`, `x-raccoon-turn-id`, `x-raccoon-title` do not appear anywhere in `app.asar` |
+| The client name is `raccoon-work` | `package.json` inside `app.asar`: `"name": "@raccoon/office-desktop"`, `"clientName": "raccoon-work"`, `"version": "1.3.2"` |
+| The thinking rule | `stripReservedLocalAgentMeta` in the bundle: send the picked level; when thinking is off and `can_disable`, send `'off'`; otherwise omit the field |
+| The billing bucket follows the title header | this account's ledger: `任务消耗 · codex` with the header, `桌面端 LLM 对话消耗` without it |
+| `verbose` does nothing | A/B on the live gateway: identical response keys and usage block with and without it |
+| The new identity works end to end | live test 2/2; catalog 200, balance 200, `devices_current_bind` 200 with `trusted_device: true` |
 
 ### Reported by `rsfree/xhx2api` (not re-verified here)
 
@@ -60,7 +68,7 @@ an egress IP, so `api.github.com` answers 403 most of the time. `git ls-remote` 
 | `sn-kimi-k3-1-pro` only accepts `top_p=0.95` and `presence_penalty`/`frequency_penalty` of 0 | the extension sends none of the three, so it is unaffected |
 | `sn-minimax-m4` requires thinking: `reasoning_effort=none` / `thinking.type=disabled` are rejected with `2013` | the extension sends neither field; for a model that cannot disable thinking the map floors `off` at `level_1` |
 | `sn-minimax-m4` validates tool-call history strictly (six `2013` variants for mismatched ids) | pi emits paired ids, so this has not been observed here; a `2013` on a tool turn points at the transcript, not the transport |
-| The official desktop build is 1.3.2; its local-agent page identifies as `raccoon-work` / `desktop-macos` | the chat path still uses `@raccoon/office-desktop` (that is what `rsfree` sends on chat too); only the version was bumped |
+| The official desktop build is 1.3.2; its local-agent page identifies as `raccoon-work` / `desktop-macos` | confirmed from the bundle: `raccoon-work` is the client name on every path, and the chat path now sends it too |
 | The daily 300-point grant became a manual claim with an Aliyun captcha in v1.3.0 | the extension never claimed to grant points: `/xhx-checkin` reads the ledger and reports what actually landed |
 
 ## Re-checking
@@ -82,6 +90,7 @@ Node's `fetch` does not read `HTTPS_PROXY` on its own.
 
 ## Change log of this file
 
+- **2026-12-16 (later)** — pulled the 1.3.2 installer and read `app.asar`. Chat identity switched from the 1.1.9 Python agent to the desktop identity, `verbose` dropped, the constant title dropped, thinking rule aligned with the bundle.
 - **2026-12-16** — first version. Catalog refreshed (4 added, 2 dropped, 2 re-limited),
   thinking field corrected to `raccoon_thinking_level`, client version bumped to `v1.3.2`,
   `scripts/check-upstream.mjs` added.

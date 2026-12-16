@@ -26,9 +26,9 @@ export const CALLBACK_PATH = "/callback";
 /** Upstream business code for "authorization code already used or expired". */
 export const CODE_EXPIRED = 200035;
 /** Client identity the official desktop app reports on every request. */
-export const CLIENT_NAME = "@raccoon/office-desktop";
+export const CLIENT_NAME = "raccoon-work";
 export const CLIENT_PLATFORM = "desktop-windows-x64";
-export const CLIENT_VERSION = "v1.3.2";
+export const CLIENT_VERSION = "1.3.2";
 export const CLIENT_CHANNEL = "official";
 
 /** Trusted-device endpoints (auth domain). The server assigns the device id. */
@@ -39,11 +39,18 @@ export const DEVICE_HEARTBEAT_PATH = "/devices_current_heartbeat";
 export const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
 /**
- * The gateway's risk control treats a non-browser user agent as third-party
- * traffic, so requests carry the same agent a browser on this platform sends.
+ * The control plane is the Electron shell, and an Electron shell reports itself:
+ * `<platform> AppleWebKit/537.36 (KHTML, like Gecko) <app>/<version> Chrome/<chrome>
+ * Electron/<electron> Safari/537.36`. A bare Chrome agent is a shape the official
+ * client cannot produce — no Electron app omits its own name and runtime.
+ *
+ * The macOS capture of desktop 1.3.2 is `Mozilla/5.0 (Macintosh; Intel Mac OS X
+ * 10_15_7) … raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36`;
+ * only the platform token is swapped here, because this extension reports
+ * `desktop-windows-x64`.
  */
 export const USER_AGENT =
-	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36";
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MAX_TOKENS = 32_768;

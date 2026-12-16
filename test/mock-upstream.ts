@@ -134,34 +134,26 @@ const DEFAULT_CATALOG = {
 const OFFICIAL_CHAT_REQUIREMENTS: { header: string; value?: RegExp }[] = [
 	{ header: "content-type", value: /^application\/json$/ },
 	{ header: "accept", value: /^application\/json$/ },
-	{ header: "user-agent", value: /^AsyncOpenAI\/Python 2\.8\.0$/ },
-	{ header: "x-stainless-lang", value: /^python$/ },
-	{ header: "x-stainless-package-version", value: /^2\.8\.0$/ },
-	{ header: "x-stainless-os", value: /^Windows$/ },
-	{ header: "x-stainless-arch", value: /^x64$/ },
-	{ header: "x-stainless-runtime", value: /^CPython$/ },
-	{ header: "x-stainless-runtime-version", value: /^3\.12\.13$/ },
+	{ header: "user-agent", value: /raccoon-work\/1\.3\.2 .*Electron\/41\.0\.1/ },
 	{ header: "authorization", value: /^Bearer .+/ },
-	{ header: "x-stainless-async", value: /^async:asyncio$/ },
-	{ header: "x-raccoon-session-id", value: /^sess-\d+-[0-9a-f]{8}$/ },
-	{ header: "x-raccoon-turn-id", value: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i },
-	{ header: "x-raccoon-title", value: /^codex$/ },
-	{ header: "x-raccoon-call-kind", value: /^main$/ },
-	{ header: "x-client-name", value: /^@raccoon\/office-desktop$/ },
+	{ header: "x-client-name", value: /^raccoon-work$/ },
 	{ header: "x-client-platform", value: /^desktop-windows-x64$/ },
-	{ header: "x-client-version", value: /^v1\.3\.2$/ },
+	{ header: "x-client-version", value: /^1\.3\.2$/ },
 	{ header: "x-client-os-version", value: /^10\.0\.\d+$/ },
 	{ header: "x-client-channel", value: /^official$/ },
-	{ header: "x-stainless-retry-count", value: /^0$/ },
-	{ header: "x-stainless-read-timeout", value: /^1200\.0$/ },
 ];
 
 const FORBIDDEN_CHAT_HEADERS = [
 	"x-request-id",
 	"x-client-device-id",
 	"x-client-page",
+	"x-stainless-lang",
+	"x-stainless-package-version",
 	"x-stainless-raw-response",
 	"x-stainless-helper-method",
+	"x-raccoon-session-id",
+	"x-raccoon-turn-id",
+	"x-raccoon-title",
 ];
 
 function firstHeader(req: IncomingMessage, header: string): string | undefined {
