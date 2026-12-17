@@ -56,6 +56,9 @@ sends almost nothing on a chat request, so the extension now sends almost nothin
   header map on every turn for a callback that is usually absent.
 - **`resolveOrigin` is read once per turn**, not once per route.
 - Measured: 40 chunks 0.103 → 0.097 ms, 800 chunks 1.657 → 1.596 ms, same-host interleaved A/B.
+- **`onProviderStreamEvent` fires on the streaming path.** pi documents the hook as the way an adapter
+  observes raw provider events; the non-streaming path called it and the streaming path — the default
+  one — did not. It now runs per frame, guarded so an absent hook costs a property read.
 - Verified: 62 fields match, and the replayed chat request answers HTTP 200 on the live gateway.
 
 

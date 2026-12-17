@@ -717,6 +717,20 @@ describe("streamXhx", () => {
 		expect(request?.headers["x-org-code"]).toBeUndefined();
 	});
 
+	it("reports every raw frame to onProviderStreamEvent on the streaming path", async () => {
+		const seen: unknown[] = [];
+		await collect(
+			streamXhx(model(), userContext, {
+				apiKey: mock.validAccessToken(),
+				onProviderStreamEvent: (data) => {
+					seen.push(data);
+				},
+			}),
+		);
+		expect(seen.length).toBeGreaterThan(0);
+		expect(seen.some((frame) => (frame as { choices?: unknown }).choices !== undefined)).toBe(true);
+	});
+
 	it("honors the request timeout", async () => {
 		await mock.close();
 		mock = await startMockUpstream({ chatDelayMs: 100 });

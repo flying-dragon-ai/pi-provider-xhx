@@ -857,6 +857,7 @@ async function runStreaming(
 		throw new Error(`上游没有返回事件流：${raw.slice(0, 300)}`);
 	}
 
+	const onProviderEvent = ctx.options?.onProviderStreamEvent;
 	const state: StreamState = {
 		output: {
 			role: "assistant",
@@ -887,6 +888,10 @@ async function runStreaming(
 			continue;
 		}
 		if (!isRecord(parsed)) continue;
+		// pi's adapter hook: the same raw event the non-streaming path reports,
+		// before any of it is interpreted. Guarded so an absent hook costs a
+		// property read per frame rather than a microtask.
+		if (onProviderEvent !== undefined) await onProviderEvent(parsed, ctx.model);
 		if (parsed.code !== undefined || parsed.status !== undefined || parsed.error !== undefined) {
 			throwIfRiskBlock(ctx.apiKey, parsed, undefined, ctx.options?.env);
 			const status = isRecord(parsed.status) ? parsed.status : undefined;
