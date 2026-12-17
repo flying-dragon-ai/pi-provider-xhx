@@ -731,6 +731,31 @@ describe("streamXhx", () => {
 		expect(seen.some((frame) => (frame as { choices?: unknown }).choices !== undefined)).toBe(true);
 	});
 
+	it("cancels a buffered response when the raw-event observer rejects", async () => {
+		let cancelled = false;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				const frame = 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n';
+				controller.enqueue(new TextEncoder().encode(frame + frame));
+			},
+			cancel() { cancelled = true; },
+		});
+		let calls = 0;
+		const { types, final } = await collect(streamXhx(model(), userContext, {
+			apiKey: mock.validAccessToken(),
+			fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+			onProviderStreamEvent: async () => {
+				calls++;
+				throw new Error("observer rejected");
+			},
+		}));
+		expect(calls).toBe(1);
+		expect(types).toEqual(["error"]);
+		expect(final?.errorMessage).toContain("observer rejected");
+		expect(cancelled).toBe(true);
+		expect(body.locked).toBe(false);
+	});
+
 	it("honors the request timeout", async () => {
 		await mock.close();
 		mock = await startMockUpstream({ chatDelayMs: 100 });

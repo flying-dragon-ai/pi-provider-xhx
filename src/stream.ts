@@ -886,9 +886,8 @@ async function runStreaming(
 		if (!isRecord(parsed)) return true;
 		// A hook observes each raw frame before normalization. Never let the next
 		// frame overtake it, even when both arrive in one read.
-		if (onProviderEvent) {
-			return Promise.resolve(onProviderEvent(parsed, ctx.model)).then(() => applyFrame(parsed));
-		}
+		const pending = onProviderEvent?.(parsed, ctx.model);
+		if (pending !== undefined) return Promise.resolve(pending).then(() => applyFrame(parsed));
 		return applyFrame(parsed);
 	});
 	if (!completed) return false;
@@ -973,7 +972,8 @@ async function runNonStreaming(
 	if (!response.ok) await handleHttpFailure(ctx, response);
 	const raw = await response.text();
 	const parsed = parseCompletion(ctx, raw);
-	await ctx.options?.onProviderStreamEvent?.(parsed, ctx.model);
+	const pending = ctx.options?.onProviderStreamEvent?.(parsed, ctx.model);
+	if (pending !== undefined) await pending;
 
 	const choice = parsed.choices[0];
 	if (!choice) throw new Error("上游响应缺少 choices[0]");
