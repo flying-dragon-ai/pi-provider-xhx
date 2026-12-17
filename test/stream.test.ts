@@ -808,6 +808,34 @@ describe("streamXhx", () => {
 		expect(JSON.parse(request?.body ?? "{}").stream).toBe(true);
 	});
 
+	it("routes interleaved deltas to their original pi content blocks", async () => {
+		const deltas = [
+			{ reasoning_content: "a", content: "b" },
+			{ tool_calls: [
+				{ index: 7, id: "first", function: { name: "read", arguments: '{"path":' } },
+				{ index: 2, id: "second", function: { name: "list", arguments: "{" } },
+			] },
+			{ reasoning_content: "c", content: "d" },
+			{ tool_calls: [{ index: 7, function: { arguments: '"a.txt"}' } }] },
+			{ tool_calls: [{ index: 2, function: { arguments: "}" } }] },
+		];
+		const body = deltas.map((delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`).join("");
+		const events = streamXhx(model(), userContext, {
+			apiKey: mock.validAccessToken(),
+			fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+		});
+		const fragments = new Map<number, string>();
+		const ended: number[] = [];
+		for await (const event of events) {
+			if ("delta" in event) {
+				fragments.set(event.contentIndex, (fragments.get(event.contentIndex) ?? "") + event.delta);
+			}
+			if ("contentIndex" in event && event.type.endsWith("_end")) ended.push(event.contentIndex);
+		}
+		expect([...fragments]).toEqual([[0, "ac"], [1, "bd"], [2, '{"path":"a.txt"}'], [3, "{}"]]);
+		expect(ended).toEqual([0, 1, 2, 3]);
+	});
+
 	it("assembles a tool call split across stream chunks", async () => {
 		const context = normalizeContext({
 			messages: [{ role: "user", content: "TOOLCALL read a.txt", timestamp: Date.now() }],

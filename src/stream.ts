@@ -536,7 +536,11 @@ interface StreamState {
 	started: boolean;
 	textBlock?: { type: "text"; text: string };
 	thinkingBlock?: { type: "thinking"; thinking: string; thinkingSignature: string };
-	toolBlocks: Map<number, { block: ToolCall; args: string }>;
+	// Provider tool indexes and pi content indexes are independent. Deltas may
+	// resume a block after newer ones have been opened.
+	textIndex: number;
+	thinkingIndex: number;
+	toolBlocks?: Map<number, { block: ToolCall; args: string; contentIndex: number }>;
 	finishReason?: string | null;
 	usage?: CompletionUsage;
 }
@@ -548,34 +552,32 @@ function ensureStarted(state: StreamState, stream: AssistantMessageEventStream):
 }
 
 function appendText(state: StreamState, stream: AssistantMessageEventStream, delta: string): void {
-	ensureStarted(state, stream);
 	if (!state.textBlock) {
-		const block = { type: "text" as const, text: "" };
-		state.output.content.push(block);
-		state.textBlock = block;
-		stream.push({ type: "text_start", contentIndex: state.output.content.length - 1, partial: state.output });
+		ensureStarted(state, stream);
+		state.textBlock = { type: "text", text: "" };
+		state.textIndex = state.output.content.push(state.textBlock) - 1;
+		stream.push({ type: "text_start", contentIndex: state.textIndex, partial: state.output });
 	}
 	state.textBlock.text += delta;
 	stream.push({
 		type: "text_delta",
-		contentIndex: state.output.content.length - 1,
+		contentIndex: state.textIndex,
 		delta,
 		partial: state.output,
 	});
 }
 
 function appendThinking(state: StreamState, stream: AssistantMessageEventStream, delta: string): void {
-	ensureStarted(state, stream);
 	if (!state.thinkingBlock) {
-		const block = { type: "thinking" as const, thinking: "", thinkingSignature: "reasoning_content" };
-		state.output.content.push(block);
-		state.thinkingBlock = block;
-		stream.push({ type: "thinking_start", contentIndex: state.output.content.length - 1, partial: state.output });
+		ensureStarted(state, stream);
+		state.thinkingBlock = { type: "thinking", thinking: "", thinkingSignature: "reasoning_content" };
+		state.thinkingIndex = state.output.content.push(state.thinkingBlock) - 1;
+		stream.push({ type: "thinking_start", contentIndex: state.thinkingIndex, partial: state.output });
 	}
 	state.thinkingBlock.thinking += delta;
 	stream.push({
 		type: "thinking_delta",
-		contentIndex: state.output.content.length - 1,
+		contentIndex: state.thinkingIndex,
 		delta,
 		partial: state.output,
 	});
@@ -588,7 +590,8 @@ function appendToolCall(
 	call: NonNullable<StreamDelta["tool_calls"]>[number],
 ): void {
 	ensureStarted(state, stream);
-	let entry = state.toolBlocks.get(index);
+	const tools = (state.toolBlocks ??= new Map());
+	let entry = tools.get(index);
 	if (!entry) {
 		const block: ToolCall = {
 			type: "toolCall",
@@ -596,10 +599,10 @@ function appendToolCall(
 			name: call.function?.name ?? "",
 			arguments: {},
 		};
-		state.output.content.push(block);
-		entry = { block, args: "" };
-		state.toolBlocks.set(index, entry);
-		stream.push({ type: "toolcall_start", contentIndex: state.output.content.length - 1, partial: state.output });
+		const contentIndex = state.output.content.push(block) - 1;
+		entry = { block, args: "", contentIndex };
+		tools.set(index, entry);
+		stream.push({ type: "toolcall_start", contentIndex, partial: state.output });
 	}
 	if (call.id && entry.block.id.startsWith("call_")) entry.block.id = call.id;
 	if (call.function?.name && entry.block.name === "") entry.block.name = call.function.name;
@@ -608,7 +611,7 @@ function appendToolCall(
 		entry.args += fragment;
 		stream.push({
 			type: "toolcall_delta",
-			contentIndex: state.output.content.length - 1,
+			contentIndex: entry.contentIndex,
 			delta: fragment,
 			partial: state.output,
 		});
@@ -619,7 +622,7 @@ function closeBlocks(state: StreamState, stream: AssistantMessageEventStream): v
 	if (state.thinkingBlock) {
 		stream.push({
 			type: "thinking_end",
-			contentIndex: state.output.content.indexOf(state.thinkingBlock),
+			contentIndex: state.thinkingIndex,
 			content: state.thinkingBlock.thinking,
 			partial: state.output,
 		});
@@ -627,16 +630,17 @@ function closeBlocks(state: StreamState, stream: AssistantMessageEventStream): v
 	if (state.textBlock) {
 		stream.push({
 			type: "text_end",
-			contentIndex: state.output.content.indexOf(state.textBlock),
+			contentIndex: state.textIndex,
 			content: state.textBlock.text,
 			partial: state.output,
 		});
 	}
+	if (!state.toolBlocks) return;
 	for (const entry of state.toolBlocks.values()) {
 		Object.assign(entry.block, parseToolCallArguments(entry.args));
 		stream.push({
 			type: "toolcall_end",
-			contentIndex: state.output.content.indexOf(entry.block),
+			contentIndex: entry.contentIndex,
 			toolCall: entry.block,
 			partial: state.output,
 		});
@@ -870,7 +874,8 @@ async function runStreaming(
 			timestamp: Date.now(),
 		},
 		started: false,
-		toolBlocks: new Map(),
+		textIndex: -1,
+		thinkingIndex: -1,
 	};
 
 	for await (const line of responseLines(response.body)) {
@@ -944,7 +949,7 @@ async function runStreaming(
 	state.output.usage = usageFrom(state.usage);
 	const thinking = thinkingValue(ctx.model, ctx.options?.reasoning);
 	if (thinking) state.output.providerThinkingLevel = thinking;
-	state.output.stopReason = state.toolBlocks.size > 0 ? "toolUse" : finishStopReason(state.finishReason);
+	state.output.stopReason = state.toolBlocks ? "toolUse" : finishStopReason(state.finishReason);
 	if (reasoningExhausted(state.output, state.output.stopReason)) {
 		throw new Error(
 			`模型把 max_tokens（${String(body.max_tokens)}）全用于思考、正文为空（finish_reason=length）。提高 XHX_MAX_TOKENS 后重试，或换一个非思考型模型。`,
