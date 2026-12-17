@@ -25,11 +25,8 @@ Deferred, not yet tried. Prune when tried or stale.
 - **`client_device_id_source`.** The bundle sends `unknown` and so does the extension.
   Whether the gateway distinguishes `unknown` from `generated` is unmeasured; changing
   it would be a coin flip.
-- **`AbortSignal.timeout` costs 1.0 us per turn.** A manual `AbortController` plus a
-  `setTimeout` that is cleared when the body finishes would be cheaper and would stop
-  leaving a 600 s timer behind per turn. It needs the cleanup threaded through
-  `runStreaming` and `runNonStreaming`, which is more surface than the 1% is worth
-  until something else touches that code.
-- **`JSON.parse` is a third of the turn and cannot be beaten from JavaScript.** Measured,
-  not assumed — see the dead ends in `autoresearch.md`. Only a change to the frame count
-  or the frame size would move it.
+- **Timeout lifecycle.** Revisit manual timers only if a profile shows material retention
+  across concurrent requests. The measured creation cost (~1 µs) alone does not justify it.
+- **Slow consumers.** If real pi sessions show queued deltas growing during sustained bursts,
+  measure peak queue depth and delivery latency before considering additional yields. The
+  current first-delta yield addresses latency at the start of a coalesced response.

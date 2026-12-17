@@ -24,18 +24,17 @@ parsing, event emission, and any blocking I/O on the request path.
 `./autoresearch.sh` — builds `dist/`, then runs `bench/overhead-bench.mjs` and
 prints `METRIC name=value` lines.
 
-`./autoresearch.checks.sh` — `tsc --noEmit` plus the full vitest suite.
+`./autoresearch.checks.sh` — `tsc --noEmit`, Vitest and the desktop 1.3.3 request-shape check.
 
 ## What the benchmark measures
 
-`bench/overhead-bench.mjs` injects a `fetch` that returns a pre-built SSE body
-from memory, so the measured time is 100% extension work. It seeds a device
-store and uses a JWT-shaped token, because the header builder reads the account
-id out of the token to look up the bound device — with a plain string that path
-is skipped and the bench measures a cheaper turn than production runs.
+`bench/overhead-bench.mjs` injects a `fetch` with in-memory SSE frames. The timer includes
+encoding those frames and creating the web stream, alongside extension and pi work. The fixture
+still seeds a device store and a JWT-shaped token for comparability; the 1.3.3 chat header
+builder no longer consults the device store.
 
-Workload: 40 SSE chunks (6.5 KB, 44 events), a 20-message transcript, one turn
-per iteration.
+The default workload uses 40 content deltas (6.5 KB, 44 pi events) and 20 user/assistant pairs
+plus a final question. `--mode socket` uses a local HTTP server and the Node transport.
 
 ## Files in Scope
 
@@ -169,7 +168,7 @@ the breakdown is `JSON.parse` 32 us, transport reads 28 us (stub) / 20 us (socke
 | `toOpenAIMessages`: one pass instead of three filter/map/join chains | −1.7% |
 | `resolveOrigin` once per turn instead of twice | −0.3% |
 | `line.slice(5).trim()` → code-unit check | −0.1% |
-| `Object.fromEntries(response.headers)` only when `onResponse` exists | −2% |
+| Explicit `onResponse` guard | Avoids awaiting `undefined`; the previous optional call already skipped header conversion. |
 | `GatewayResponse` + Node stream instead of `Readable.toWeb` | −8 us in production |
 
 Same-host interleaved A/B, 800 turns per run:
@@ -195,3 +194,45 @@ side, and the stub number is the conservative one.
   chunks. The loop branches: reader for web, `for await` for Node.
 - **`Readable.toWeb` on the socket.** 31.2 us against 19.8 us for the Node stream directly. That is
   why `officialFetch` returns a `GatewayResponse` carrying the socket.
+
+### 2026-12-17: pi 1.5.2 stream delivery and desktop 1.3.3 compatibility
+
+Ten runs in this pass (harness #3–12): a new baseline at `7bf9637`, six retained changes
+through `ed53d41`, three discarded candidates. Each ran the unchanged 1,500-turn benchmark
+and passed the repository checks. The official reference is `docs/fingerprint.json`, derived
+from desktop 1.3.3. No remote gateway was used in this pass.
+
+Final interleaved A/B/B/A on Node 24.21.0. Each cell gives both runs in chronological order,
+in milliseconds. No failed turns. The stub used 500 × 3 turns for 40 chunks and 260 × 2 for
+800 chunks, after 100 warmups; loopback used 110 × 2 after 30 warmups.
+
+| Workload | A min | B min | A median | B median |
+| --- | ---: | ---: | ---: | ---: |
+| Stub, 40 | 0.098 / 0.099 | 0.094 / 0.097 | 0.148 / 0.131 | 0.146 / 0.148 |
+| Stub, 800 | 1.710 / 1.667 | 1.481 / 1.611 | 2.428 / 2.394 | 2.295 / 2.320 |
+| Loopback, 40 | 2.907 / 2.520 | 2.777 / 1.934 | 4.100 / 3.763 | 3.813 / 2.918 |
+
+The default minimum is within noise. Its p95 was 0.251 / 0.266 ms on A and 0.301 / 0.264
+on B. Long streams showed lower minima and medians; loopback varied too much for an estimate.
+
+The scanner visits complete lines without an async generator and scans only new input for a
+split line. One yield after the first usable delta prevents a large packet starving pi. An
+independent in-memory comparison used pre-encoded Chinese text, CRLF, and assertions on final
+text, hook invocations and event counts. These are medians in microseconds, not `turn_ms`:
+
+| Input | A total → B total | A first delta → B first delta |
+| --- | ---: | ---: |
+| 400 deltas, one read | 785 → 642 | 76 → 69 |
+| 400 deltas, six reads | 779 → 635 | 55 → 53 |
+| 180 deltas, Node stream | 446 → 351 | 63 → 51 |
+| 46 KB including one long line, 205 reads | 757 → 280 | 66 → 42 |
+| 127 deltas, synchronous observer | 349 → 316 | 46 → 43 |
+| 127 deltas, asynchronous observer | 374 → 332 | 50 → 45 |
+
+Pi integration: stable block indexes across interleaved deltas, reuse of the folded tool set,
+ordered async observers, and cancellation of unread bodies if a response observer fails. The
+interleaving regression previously routed the first tool's arguments into the second tool.
+
+Discarded: switching decoder modes at LF boundaries, replacing the initial yield with
+`process.nextTick`, and skipping runs of LF separators. None won consistently across packet
+layouts. The fastest individual discarded run (0.087 ms) was not used as the final result.
