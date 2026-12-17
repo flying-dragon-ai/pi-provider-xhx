@@ -129,3 +129,13 @@ Same-host A/B against `56e59b5`, 1,500 measured turns per run, no socket:
 
 These differences are within the observed noise floor. This is a correctness fix, not a claimed
 speedup.
+
+### 2026-12-17: Shared account hold
+
+After a simulated chat refusal, invoking eight background and account operations made eight
+additional fetches at `dc67794` and zero at `f7c8de0`. A streamed refusal on an HTTP error
+also sets the hold before reader cancellation. The hold is process-local.
+
+The unchanged 1,500-turn in-memory benchmark measured `turn_ms` minima of 0.107 ms and
+0.102 ms respectively, with zero failures in both runs. The difference is within noise.
+Both builds passed the repository checks.

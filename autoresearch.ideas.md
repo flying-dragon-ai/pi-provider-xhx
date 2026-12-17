@@ -5,6 +5,9 @@ Deferred, not yet tried. Prune when tried or stale.
 - **`Accept-Encoding`.** undici sends `gzip, deflate`. The 1.3.2 client's own
   transport is the AI SDK over `fetch`, so it inherits the same default; nothing
   to change unless a capture shows otherwise.
+- **Expired holds.** In a long-running process, measure whether entries for accounts that
+  never return keep other accounts off the empty-map fast path. If material, prune expired
+  entries on the next refusal rather than scanning the map on every healthy turn.
 - **Per-event `JSON.parse`** dominates long answers (0.67 µs of 1.95 µs/frame).
   A hand-rolled scanner for the three fields we read would be faster but is a
   large correctness surface for a cost that only shows at 800+ chunks.
