@@ -16,6 +16,32 @@ import { PROVIDER_ID, PROVIDER_NAME, llmBase } from "./constants.ts";
 import { jwtUserId } from "./jwt.ts";
 import { FALLBACK_MODELS } from "./models.ts";
 import { streamXhx } from "./stream.ts";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { describeError } from "./errors.ts";
+
+/**
+ * The access token pi itself stores for this provider.
+ *
+ * A refresh is supposed to arrive with a credential attached, but a provider
+ * that registers both an env-var `apiKey` and an OAuth flow can reach the
+ * network phase without one — the SDK then skips the network phase entirely and
+ * the model list silently stays on the offline fallback. Reading the same store
+ * pi writes keeps the refresh working either way.
+ */
+function storedAccessToken(): string | undefined {
+	try {
+		const store = JSON.parse(readFileSync(join(homedir(), ".pi", "agent", "auth.json"), "utf8")) as Record<
+			string,
+			{ access?: unknown } | undefined
+		>;
+		const access = store[PROVIDER_ID]?.access;
+		return typeof access === "string" && access.trim() !== "" ? access.trim() : undefined;
+	} catch {
+		return undefined;
+	}
+}
 
 function tokenFromCredential(context: RefreshModelsContext): string | undefined {
 	const credential = context.credential;
@@ -28,7 +54,8 @@ function tokenFromCredential(context: RefreshModelsContext): string | undefined 
 		if (token !== "") return token;
 	}
 	const env = process.env.XHX_ACCESS_TOKEN?.trim();
-	return env && env !== "" ? env : undefined;
+	if (env && env !== "") return env;
+	return storedAccessToken();
 }
 
 /**
@@ -39,13 +66,24 @@ function tokenFromCredential(context: RefreshModelsContext): string | undefined 
  * returns, so an empty array would silently remove every model.
  */
 async function refreshModels(context: RefreshModelsContext): Promise<ProviderModelConfig[]> {
+	// The offline phase of a refresh passes allowNetwork: false on purpose.
+	if (!context.allowNetwork) return FALLBACK_MODELS;
 	const token = tokenFromCredential(context);
-	if (!token || !context.allowNetwork) return FALLBACK_MODELS;
+	if (!token) {
+		console.error("[xhx] model catalog refresh skipped: no access token");
+		return FALLBACK_MODELS;
+	}
 	try {
 		const entries = await fetchCatalog(token, context.signal);
-		if (entries.length === 0) return FALLBACK_MODELS;
+		if (entries.length === 0) {
+			console.error("[xhx] model catalog refresh returned no visible models");
+			return FALLBACK_MODELS;
+		}
 		return toModelConfigs(entries, context.baseUrl ?? llmBase());
-	} catch {
+	} catch (error) {
+		// The fallback keeps the list usable, but a silent one hides the reason a
+		// refresh never lands — which is exactly how a stale list survives for days.
+		console.error(`[xhx] model catalog refresh failed: ${describeError(error)}`);
 		return FALLBACK_MODELS;
 	}
 }

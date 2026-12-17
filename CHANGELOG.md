@@ -1,6 +1,19 @@
 # Changelog
 
 
+## [1.3.1] - 2026-12-17
+
+- A model refresh no longer depends on the SDK handing over a credential. A provider that
+  registers both an env-var `apiKey` and an OAuth flow can reach the network phase of a refresh
+  without one; the SDK then skips that phase and the list silently stays on the offline fallback.
+  The token now falls back to the credential pi itself stores, so the live catalog lands either
+  way.
+- A failed refresh says why. It used to return the fallback in silence, which is how a stale model
+  list survives for days: the only symptom is models that quietly stop matching the gateway.
+  `[xhx] model catalog refresh failed: …` now goes to stderr, where pi and pi-web both log it.
+- `enabledModels` in `settings.json` is a whitelist. A provider missing from it is invisible in
+  pi-web no matter how well the refresh works — `xhx/*` has to be listed.
+
 ## [1.3.0] - 2026-12-16
 
 - `x-client-platform` is `desktop-windows`, not `desktop-windows-x64`. The 1.3.2 bundle's
