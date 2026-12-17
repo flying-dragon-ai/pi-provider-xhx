@@ -19,7 +19,7 @@ Deferred, not yet tried. Prune when tried or stale.
   `default_models.chat = raccoon-090dd3` — the app's "auto" routing. Exposing one as an
   `auto` model would match what the official client defaults to, but nothing documents
   how the router picks, and a wrong pick is invisible to the user.
-- **`X-Client-Page: local-agent`.** The 1.3.2 desktop identifies its local agent as
-  `raccoon-work` / `desktop-macos` on the activity endpoints. This extension never calls
-  those endpoints, so the identity is unused; it matters only if the activity path is
-  ever implemented.
+- **`X-Client-Page` on the chat path.** The main-process builder
+  (`build/electron/main/api/requestHeaders.js`) defaults it to `background`, but its only
+  caller is `safetyReview.js`; whether the chat call attaches it at all is still unproven.
+  `docs/fingerprint.json` marks it `inferred` and the verifier asserts it is absent.

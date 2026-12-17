@@ -16,6 +16,10 @@
   `-- --live` replays the same request at the real gateway and fails on a non-2xx or a
   `200109`/`200108` verdict. It runs inside `autoresearch.checks.sh`, so drift fails the gate.
 - Verified: 37 fields match, and the replayed request answers HTTP 200 on the live gateway.
+- Cleanup before the release: the README's verification section no longer claims the chat path
+  sends `x-client-device-id` (it has not since 1.2.0) or that the catalog lists seven models, and
+  the tarball note names the version that actually ships. CI now runs the fingerprint check, so a
+  header that drifts away from the official client fails the build rather than the review.
 
 ## [1.2.0] - 2026-12-16
 
