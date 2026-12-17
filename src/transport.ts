@@ -11,7 +11,7 @@
  * The response is handed back as a `GatewayResponse` rather than a `Response`.
  * Wrapping the socket in a web `ReadableStream` costs about 10 us per turn in
  * the read loop — measured against the same bytes read straight off the Node
- * stream — and the only consumer is `responseLines`, which reads either.
+ * stream. `readResponseLines` accepts both Node and web streams.
  */
 
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
@@ -82,6 +82,9 @@ export function officialFetch(url: string, init: RequestInit): Promise<GatewayRe
 	const send = secure ? httpsRequest : httpRequest;
 	const body = bodyOf(init);
 	const signal = init.signal;
+	// Reject before creating a ClientRequest: destroying one before its error
+	// listener is installed can terminate the host process.
+	if (signal?.aborted) return Promise.reject(signal.reason);
 
 	return new Promise<GatewayResponse>((resolve, reject) => {
 		const request = send(
@@ -119,18 +122,14 @@ export function officialFetch(url: string, init: RequestInit): Promise<GatewayRe
 			request.destroy(signal?.reason instanceof Error ? signal.reason : new Error("Request was aborted"));
 		}
 
-		if (signal != null) {
-			if (signal.aborted) {
-				abort();
-				return;
-			}
-			signal.addEventListener("abort", abort, { once: true });
-		}
-
 		request.on("error", (error) => {
 			cleanup();
 			reject(error);
 		});
+		if (signal != null) {
+			if (signal.aborted) abort();
+			else signal.addEventListener("abort", abort, { once: true });
+		}
 		request.end(body);
 	});
 }

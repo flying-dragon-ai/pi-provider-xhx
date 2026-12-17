@@ -26,10 +26,9 @@ export interface MockOptions {
 	catalog?: unknown;
 	/** Access token lifetime in seconds. */
 	tokenTtlSeconds?: number;
-	/** Shape of the chat stream: normal, empty, malformed, unicode, or truncate. */
 	/** Shape of the chat answer: normal, empty, malformed, noisy, unicode, truncate, blocked, or restricted. */
 	chatMode?: "normal" | "empty" | "malformed" | "noisy" | "unicode" | "truncate" | "blocked" | "restricted";
-	/** Enforce the official 1.3.2 desktop Python-agent chat fingerprint. */
+	/** Enforce the desktop 1.3.3 chat request shape. */
 	enforceOfficialChatIdentity?: boolean;
 	/** Answer a streaming request with the upstream's broken-stream JSON error. */
 	streamBroken?: boolean;

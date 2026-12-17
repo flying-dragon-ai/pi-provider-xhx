@@ -17,7 +17,7 @@
     "openai-compatible"
   ],
   "files": [
-    "dist",
+    "dist/index.js",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

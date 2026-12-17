@@ -9,7 +9,7 @@ OAuth login · live model catalog · token-by-token streaming
 [![npm](https://img.shields.io/npm/v/pi-provider-xhx?color=cb3837&label=npm)](https://www.npmjs.com/package/pi-provider-xhx)
 [![pi](https://img.shields.io/badge/pi-extension-blueviolet)](https://pi.dev)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
-[![Tests](https://img.shields.io/badge/tests-114%20passing-brightgreen)](#verification)
+[![Tests](https://img.shields.io/badge/tests-136%20passing-brightgreen)](#verification)
 
 </div>
 
@@ -289,7 +289,7 @@ The non-streaming response is validated before any content event is emitted. HTT
 ```bash
 npm install
 npm run typecheck
-npm test          # 114 tests against a mock gateway
+npm test          # 136 tests against a mock gateway
 npm run build     # esbuild -> dist/index.js
 ```
 
@@ -312,13 +312,13 @@ XHX_ORIGIN=http://127.0.0.1:18080 XHX_ACCESS_TOKEN=<token> \
 
 What the current test suite and earlier end-to-end runs cover:
 
-- **114 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), official desktop chat identity and 200109 reproduction, concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
+- **136 tests against the mock gateway** — OAuth (loopback, foreign-state recovery, cancellation, expired codes, paste fallback, short-lived JWTs), refresh rotation/rejection, catalog parsing and limits, model mapping, SSE streaming (incremental text and thinking deltas, tool calls split across chunks, keep-alive and unparseable frames, first-token latency, mid-stream death), the v1 non-streaming fallback and its remembered verdict, response validation (malformed arguments/responses, HTTP 200 business errors, content filtering, 401, abort, timeout, empty responses), official desktop chat identity and 200109 reproduction, concurrent throttling, request options, system/tool transcript folding, image input, account endpoints, and provider registration.
 - **A real `pi` process against the mock gateway** — text reply, tool-call round trip (pi executed `read` and sent the result back), thinking blocks, and the session-start catalog refresh.
 - **The live gateway with a real account** — `/login xhx` completed through the loopback redirect and stored an IAM JWT; a chat answered `1+1等于2。`; a tool-call round trip read a file and returned its contents; `/xhx-models` listed the live catalog models with their upstream descriptions; `points/v1/balance` returned the account's points.
 - **The live gateway, streaming, with a real account** — `llm/v2/chat/completions` with `stream: true` answered SSE; through the built extension the first token arrived at 3.5 s and the full answer at 5.0 s across 22 deltas. `llm/v1/chat/completions` with `stream: true` answers `{"status":{"code":9,"message":"invalid upstream stream response"}}`, which is why v1 is only used non-streaming.
 - **The live host without credentials** — `llm/v2/model_catalog` answers 401, `/code/authorize` answers 307, `auth/v1/refresh` answers `code=100002` for a malformed token, and a chat with a bogus token surfaces `401 authorization_verify_error`.
 - **The live gateway through `streamXhx`, 2026-12-16** — a plain turn and a turn with a selected thinking level both answered `200`; the second returned reasoning blocks, which is what proved `raccoon_thinking_level` reaches the model. The same day, `npm run verify:fingerprint -- --live` replayed the captured request verbatim and got `200`.
-- **The published tarball** — `npm pack pi-provider-xhx@1.3.0` carries the current `dist/index.js`. `pi -e npm:pi-provider-xhx` does **not** load it: the ephemeral install directory holds only the package, so the `@earendil-works/pi-ai` peer is absent and the `utils/*` subpath imports cannot resolve. The provider still lists in that run because the repo checkout is registered separately. Install through `pi install npm:pi-provider-xhx`, which lands in `~/.pi/agent/npm/node_modules` next to the SDK.
+- **The published tarball** — `npm pack pi-provider-xhx@1.4.0` carries the current `dist/index.js`. `pi -e npm:pi-provider-xhx` does **not** load it: the ephemeral install directory holds only the package, so the `@earendil-works/pi-ai` peer is absent and the `utils/*` subpath imports cannot resolve. The provider still lists in that run because the repo checkout is registered separately. Install through `pi install npm:pi-provider-xhx`, which lands in `~/.pi/agent/npm/node_modules` next to the SDK.
 
 ---
 

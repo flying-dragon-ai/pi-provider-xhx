@@ -3,15 +3,15 @@
 
 ## [Unreleased]
 
-- Keep pi content indexes stable when thinking, text and parallel tool calls interleave.
-- Process fragmented SSE lines incrementally and let pi consume the first delta before the
-  rest of a buffered response. Synchronous event observers no longer require a promise per frame.
-- Reuse pi's resolved tools and close unread responses when `onResponse` fails.
-
 ## [1.4.0] - 2026-12-17
 
 The disguise was built on a 1.3.2 capture that the current client no longer produces. Desktop 1.3.3
 sends almost nothing on a chat request, so the extension now sends almost nothing too.
+
+- Keep pi content indexes stable when thinking, text and parallel tool calls interleave.
+- Process fragmented SSE lines incrementally and let pi consume the first delta before the
+  rest of a buffered response. Synchronous event observers no longer require a promise per frame.
+- Reuse pi's resolved tools and close unread responses when `onResponse` fails.
 
 - **Chat requests carry two headers.** `startHostedModelRelay` in the 1.3.3 main process forwards the
   agent's body with `node:https.request` and exactly `content-type: application/json` plus

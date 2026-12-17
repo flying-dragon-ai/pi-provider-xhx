@@ -39,7 +39,7 @@ function accessToken() {
 	return "";
 }
 
-/** Bundle the two source modules so the script reads the real code, not a copy. */
+/** Bundle the source modules so the script reads the real code, not a copy. */
 async function loadSources() {
 	const dir = mkdtempSync(join(tmpdir(), "xhx-upstream-"));
 	await build({
@@ -72,18 +72,12 @@ async function main() {
 
 	let response;
 	try {
-		response = await fetch(CATALOG_URL, {
-			headers: {
-				Accept: "application/json",
-				Authorization: `Bearer ${token}`,
-				"User-Agent":
-					"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-				"x-client-name": "@raccoon/office-desktop",
-				"x-client-platform": "desktop-windows-x64",
-				"x-client-version": "v1.3.2",
-				"x-client-channel": "official",
-			},
-		});
+		const headers = { Authorization: `Bearer ${token}` };
+		const org = process.env.XHX_ORG_CODE?.trim();
+		if (org && org.toLowerCase() !== "personal" && /^[\x20-\x7e]+$/.test(org) && org.length <= 256) {
+			headers["X-Org-Code"] = org;
+		}
+		response = await fetch(CATALOG_URL, { headers });
 	} catch (error) {
 		console.error(`catalog fetch failed: ${error instanceof Error ? error.message : String(error)}`);
 		process.exit(2);

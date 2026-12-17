@@ -7,6 +7,7 @@ import { refreshXhx } from "../src/auth.ts";
 import { fetchCatalog } from "../src/catalog.ts";
 import { bindDevice, heartbeatDevice, resetDeviceStore } from "../src/device.ts";
 import { resetRestrictions, resetStreamingVerdict, streamXhx, toOpenAIMessages } from "../src/stream.ts";
+import { officialFetch } from "../src/transport.ts";
 import { makeJwt, startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
 
 let mock: MockUpstream;
@@ -286,7 +287,7 @@ describe("streamXhx", () => {
 		expect(final?.errorMessage).toContain("问题反馈");
 	});
 
-	it("keeps the bound device id off the official 1.3.2 chat path", async () => {
+	it("keeps the bound device id off the desktop chat path", async () => {
 		const store = process.env.XHX_DEVICE_STORE;
 		expect(store).toBeTruthy();
 		writeFileSync(store!, JSON.stringify({ "7591340": { clientDeviceId: "device-under-test" } }));
@@ -547,6 +548,12 @@ describe("streamXhx", () => {
 		expect(refused.final?.errorMessage).toContain("200109");
 		expect(parked.final?.errorMessage).toContain("本地冷却");
 		expect(requests).toBe(1);
+	});
+
+	it("rejects a pre-aborted transport request without opening a connection", async () => {
+		const reason = new Error("cancelled before dispatch");
+		await expect(officialFetch(mock.origin, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
+		expect(mock.requests).toHaveLength(0);
 	});
 
 	it("converts cancellation into an aborted result", async () => {
