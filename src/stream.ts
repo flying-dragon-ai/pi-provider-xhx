@@ -14,6 +14,7 @@
  * Only protocol failures disable streaming for later turns.
  */
 
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
 	type Api,
 	type AssistantMessage,
@@ -889,7 +890,7 @@ async function runStreaming(
 	});
 	if (!completed) return false;
 
-	function applyFrame(parsed: Record<string, unknown>): boolean {
+	function applyFrame(parsed: Record<string, unknown>): boolean | Promise<boolean> {
 		if (parsed.code !== undefined || parsed.status !== undefined || parsed.error !== undefined) {
 			throwIfRiskBlock(ctx.apiKey, parsed, undefined, ctx.options?.env);
 			const status = isRecord(parsed.status) ? parsed.status : undefined;
@@ -918,6 +919,7 @@ async function runStreaming(
 		}
 		const delta = choice.delta;
 		if (!delta) return true;
+		const wasStarted = state.started;
 		if (typeof delta.reasoning_content === "string" && delta.reasoning_content !== "") {
 			appendThinking(state, ctx.stream, delta.reasoning_content);
 		}
@@ -930,6 +932,9 @@ async function runStreaming(
 				appendToolCall(state, ctx.stream, typeof call.index === "number" ? call.index : position, call);
 			}
 		}
+		// Let pi consume the first delta before a coalesced read queues the
+		// entire answer. Subsequent deltas need no extra scheduling.
+		if (!wasStarted && state.started) return nextTurn(true);
 		return true;
 	}
 

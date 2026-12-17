@@ -808,6 +808,24 @@ describe("streamXhx", () => {
 		expect(JSON.parse(request?.body ?? "{}").stream).toBe(true);
 	});
 
+	it("lets pi consume the first delta before a buffered answer finishes", async () => {
+		const data = Array.from({ length: 64 }, () => 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n').join("") +
+			'data: {"choices":[{"finish_reason":"stop"}]}\n\n';
+		const stream = streamXhx(model(), userContext, {
+			apiKey: mock.validAccessToken(),
+			fetch: async () => new Response(data, { headers: { "content-type": "text/event-stream" } }),
+		});
+		let deltas = 0;
+		for await (const event of stream) {
+			if (event.type === "text_delta" && ++deltas === 1) {
+				expect(event.partial.stopReason).toBe("pending");
+				const block = event.partial.content[event.contentIndex];
+				expect(block?.type === "text" && block.text.length < 64).toBe(true);
+			}
+		}
+		expect(deltas).toBe(64);
+	});
+
 	it("keeps split UTF-8, CRLF and the unterminated final frame in hook order", async () => {
 		const raw = '\uFEFF: hello\r\ndata: {"id":"1","choices":[{"delta":{"content":"中文🐾"}}]}\r\n\r\n' +
 			'data: {"id":"2","choices":[{"delta":{"content":"!"}}]}\n' +
