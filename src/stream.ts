@@ -467,68 +467,54 @@ function looksLikeBrokenStream(text: string, envelope: Record<string, unknown> |
 	return (typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0");
 }
 
-/** Nonempty response lines, including event streams returned with a non-2xx status. */
-async function* responseLines(body: ResponseBody): AsyncGenerator<string> {
+/** Visit nonempty lines in order. A false result stops and cancels the body.
+ * Only suspend for a transport read or an actual async consumer, not for every line.
+ */
+async function readResponseLines(
+	body: ResponseBody,
+	visit: (line: string) => boolean | Promise<boolean>,
+): Promise<boolean> {
+	const source = "getReader" in body ? body.getReader() : body[Symbol.asyncIterator]();
+	const web = "read" in source;
 	const decoder = new TextDecoder();
-	let buffer = "";
-	let start = 0;
-
-	// A web stream is read through its reader: `for await` on one costs ~12% more
-	// per chunk at 800 chunks. A Node stream is iterated directly, which is its
-	// cheapest interface. The split is written out in both branches rather than
-	// factored into a helper because it runs once per chunk on the hot path.
-	if (typeof (body as ReadableStream<Uint8Array>).getReader === "function") {
-		const reader = (body as ReadableStream<Uint8Array>).getReader();
-		let reachedEnd = false;
-		try {
-			for (;;) {
-				const { done, value } = await reader.read();
-				if (done) {
-					reachedEnd = true;
-					break;
-				}
-				buffer += decoder.decode(value, { stream: true });
-				let newline = buffer.indexOf("\n", start);
-				while (newline >= 0) {
-					// A CRLF line ends one code unit earlier. Comparing the code unit
-					// avoids a regex allocation per line.
-					const end = newline > start && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
-					if (end > start) yield buffer.slice(start, end);
-					start = newline + 1;
-					newline = buffer.indexOf("\n", start);
-				}
-				// One slice per chunk instead of one per line: a chunk carrying many
-				// frames would otherwise copy the tail once for every frame in it.
-				if (start > 0) {
-					buffer = buffer.slice(start);
-					start = 0;
-				}
+	let tail = "";
+	let reachedEnd = false;
+	try {
+		for (;;) {
+			const packet = web ? await source.read() : await source.next();
+			if (packet.done) {
+				reachedEnd = true;
+				break;
 			}
-		} finally {
-			if (!reachedEnd) void reader.cancel().catch(() => {});
-			reader.releaseLock();
-		}
-	} else {
-		for await (const chunk of body as AsyncIterable<Uint8Array>) {
-			buffer += decoder.decode(chunk, { stream: true });
-			let newline = buffer.indexOf("\n", start);
+			// Scan only new bytes decoded this time. A fragmented line can be much
+			// larger than one network read, especially for tool arguments.
+			const chunk = decoder.decode(packet.value, { stream: true });
+			let start = 0;
+			let newline = chunk.indexOf("\n");
 			while (newline >= 0) {
-				const end = newline > start && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
-				if (end > start) yield buffer.slice(start, end);
+				let line = tail + chunk.slice(start, newline);
+				tail = "";
+				if (line.charCodeAt(line.length - 1) === 13) line = line.slice(0, -1);
+				if (line !== "") {
+					const result = visit(line);
+					if (result !== true && !(await result)) return false;
+				}
 				start = newline + 1;
-				newline = buffer.indexOf("\n", start);
+				newline = chunk.indexOf("\n", start);
 			}
-			if (start > 0) {
-				buffer = buffer.slice(start);
-				start = 0;
-			}
+			tail += chunk.slice(start);
+		}
+		tail += decoder.decode();
+		if (tail.endsWith("\r")) tail = tail.slice(0, -1);
+		return tail === "" || visit(tail);
+	} finally {
+		if (web) {
+			if (!reachedEnd) void source.cancel().catch(() => {});
+			source.releaseLock();
+		} else if (!reachedEnd) {
+			await source.return?.();
 		}
 	}
-
-	buffer += decoder.decode();
-	const end =
-		buffer.length > start && buffer.charCodeAt(buffer.length - 1) === 13 ? buffer.length - 1 : buffer.length;
-	if (end > start) yield buffer.slice(start, end);
 }
 
 interface StreamState {
@@ -738,12 +724,13 @@ async function handleHttpFailure(
 	let raw: string;
 	if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
 		const lines: string[] = [];
-		for await (const line of responseLines(response.body)) {
+		await readResponseLines(response.body, (line) => {
 			if (line.startsWith("data:")) {
 				throwIfRiskBlock(ctx.apiKey, parseErrorEnvelope(line.slice(5)), response.status, ctx.options?.env);
 			}
 			lines.push(line);
-		}
+			return true;
+		});
 		raw = lines.join("\n");
 	} else {
 		raw = await response.text();
@@ -878,25 +865,31 @@ async function runStreaming(
 		thinkingIndex: -1,
 	};
 
-	for await (const line of responseLines(response.body)) {
-		if (!line.startsWith("data:")) continue;
+	const completed = await readResponseLines(response.body, (line) => {
+		if (!line.startsWith("data:")) return true;
 		// SSE puts one optional space after the colon. Slicing past it avoids the
 		// second allocation `trim()` would make; the JSON parser tolerates any
 		// whitespace that is left.
 		const payload = line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5);
-		if (payload === "" || payload === "[DONE]") continue;
+		if (payload === "" || payload === "[DONE]") return true;
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(payload);
 		} catch {
 			// A keep-alive or vendor-specific line costs one frame, not the answer.
-			continue;
+			return true;
 		}
-		if (!isRecord(parsed)) continue;
-		// pi's adapter hook: the same raw event the non-streaming path reports,
-		// before any of it is interpreted. Guarded so an absent hook costs a
-		// property read per frame rather than a microtask.
-		if (onProviderEvent !== undefined) await onProviderEvent(parsed, ctx.model);
+		if (!isRecord(parsed)) return true;
+		// A hook observes each raw frame before normalization. Never let the next
+		// frame overtake it, even when both arrive in one read.
+		if (onProviderEvent) {
+			return Promise.resolve(onProviderEvent(parsed, ctx.model)).then(() => applyFrame(parsed));
+		}
+		return applyFrame(parsed);
+	});
+	if (!completed) return false;
+
+	function applyFrame(parsed: Record<string, unknown>): boolean {
 		if (parsed.code !== undefined || parsed.status !== undefined || parsed.error !== undefined) {
 			throwIfRiskBlock(ctx.apiKey, parsed, undefined, ctx.options?.env);
 			const status = isRecord(parsed.status) ? parsed.status : undefined;
@@ -918,13 +911,13 @@ async function runStreaming(
 		}
 		if (chunk.usage) state.usage = chunk.usage;
 		const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-		if (!choice) continue;
+		if (!choice) return true;
 		if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
 			state.finishReason = choice.finish_reason;
 			state.output.rawStopReason = choice.finish_reason;
 		}
 		const delta = choice.delta;
-		if (!delta) continue;
+		if (!delta) return true;
 		if (typeof delta.reasoning_content === "string" && delta.reasoning_content !== "") {
 			appendThinking(state, ctx.stream, delta.reasoning_content);
 		}
@@ -937,6 +930,7 @@ async function runStreaming(
 				appendToolCall(state, ctx.stream, typeof call.index === "number" ? call.index : position, call);
 			}
 		}
+		return true;
 	}
 
 	if (!state.started) {

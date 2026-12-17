@@ -808,6 +808,35 @@ describe("streamXhx", () => {
 		expect(JSON.parse(request?.body ?? "{}").stream).toBe(true);
 	});
 
+	it("keeps split UTF-8, CRLF and the unterminated final frame in hook order", async () => {
+		const raw = '\uFEFF: hello\r\ndata: {"id":"1","choices":[{"delta":{"content":"中文🐾"}}]}\r\n\r\n' +
+			'data: {"id":"2","choices":[{"delta":{"content":"!"}}]}\n' +
+			'data: {"id":"3","choices":[{"finish_reason":"stop"}]}';
+		const bytes = new TextEncoder().encode(raw);
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				const end = bytes.indexOf(13, 16);
+				for (let i = 0; i <= end; i++) controller.enqueue(bytes.subarray(i, i + 1));
+				controller.enqueue(bytes.subarray(end + 1));
+				controller.close();
+			},
+		});
+		const order: string[] = [];
+		const { final } = await collect(streamXhx(model(), userContext, {
+			apiKey: mock.validAccessToken(),
+			fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+			onProviderStreamEvent: async (frame) => {
+				const { id } = frame as { id: string };
+				order.push(`start${id}`);
+				await Promise.resolve();
+				order.push(`end${id}`);
+			},
+		}));
+		expect(order).toEqual(["start1", "end1", "start2", "end2", "start3", "end3"]);
+		expect(final?.content).toEqual([{ type: "text", text: "中文🐾!" }]);
+		expect(body.locked).toBe(false);
+	});
+
 	it("routes interleaved deltas to their original pi content blocks", async () => {
 		const deltas = [
 			{ reasoning_content: "a", content: "b" },
