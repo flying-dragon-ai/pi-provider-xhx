@@ -19,52 +19,36 @@
 
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
-	CLIENT_CHANNEL,
-	CLIENT_NAME,
 	CLIENT_PLATFORM,
 	CLIENT_VERSION,
-	USER_AGENT,
 	DEVICE_BIND_PATH,
 	DEVICE_HEARTBEAT_PATH,
 	authBase,
+	clientOsVersion,
 } from "./constants.ts";
 import { describeError } from "./errors.ts";
 import { assertAccountNotParked, parseErrorEnvelope, RiskBlockError, throwIfRiskBlock } from "./restrictions.ts";
 
-/** Headers the official client sends on every request. */
-function identityHeaders(overrides: Record<string, string> = {}): Record<string, string> {
-	return {
-		// The control plane is the Electron shell, so it reports the Electron agent
-		// the 1.3.2 desktop sends. Without this the requests go out as `undici`,
-		// which no official client ever sends. The chat path has its own agent.
-		"User-Agent": USER_AGENT,
-		"x-client-name": CLIENT_NAME,
-		"x-client-platform": CLIENT_PLATFORM,
-		"x-client-version": CLIENT_VERSION,
-		"x-client-channel": CLIENT_CHANNEL,
-		...overrides,
-	};
-}
-
 /**
- * Identity headers with caller overrides applied case-insensitively.
+ * Headers `DesktopTrustedDeviceApi.request` puts on a bind or heartbeat call.
  *
- * `fetch` merges headers that differ only in case into one comma-joined value,
- * so a caller setting `X-Client-Platform` next to our `x-client-platform`
- * would send "desktop-windows, desktop-windows".
+ * The official client sends exactly these six and nothing else: no user agent,
+ * no `Accept`, no client name, no channel. `X-Request-Id` is a fresh UUID per
+ * call; `X-Client-Device-ID` is the stable id the client generated once and
+ * reuses for every bind.
  */
-export function withIdentity(extra: Record<string, string> = {}): Record<string, string> {
-	const merged = identityHeaders();
-	for (const [key, value] of Object.entries(extra)) {
-		for (const existing of Object.keys(merged)) {
-			if (existing.toLowerCase() === key.toLowerCase()) delete merged[existing];
-		}
-		merged[key] = value;
-	}
-	return merged;
+function deviceHeaders(token: string, clientDeviceId: string): Record<string, string> {
+	return {
+		Authorization: `Bearer ${token}`,
+		"Content-Type": "application/json",
+		"X-Client-Platform": CLIENT_PLATFORM,
+		"X-Client-Device-ID": clientDeviceId,
+		"X-Client-Version": CLIENT_VERSION,
+		"X-Request-Id": randomUUID(),
+	};
 }
 
 
@@ -157,7 +141,7 @@ async function fetchUserDeviceId(token: string): Promise<string> {
 	assertAccountNotParked(token);
 	try {
 		const response = await fetch(`${authBase()}/user_info`, {
-			headers: { ...identityHeaders(), Accept: "application/json", Authorization: `Bearer ${token}` },
+			headers: { Authorization: `Bearer ${token}` },
 		});
 		const payload = parseErrorEnvelope(await response.text());
 		throwIfRiskBlock(token, payload, response.status);
@@ -175,6 +159,18 @@ async function fetchUserDeviceId(token: string): Promise<string> {
 	}
 }
 
+/**
+ * The machine name the desktop client reports at bind time.
+ *
+ * The official client sends the host name. A tool-branded placeholder is a
+ * string no official client can produce, and `device_name` is the one field in
+ * the bind payload that names the software rather than the machine.
+ */
+function deviceName(): string {
+	const raw = hostname().trim().replace(/[^\x20-\x7e]/g, "").slice(0, 64);
+	return raw !== "" ? raw : "DESKTOP";
+}
+
 /** `POST {auth_base}/devices_current_bind` — idempotent. */
 export async function bindDevice(token: string, userId: string): Promise<BindResult> {
 	assertAccountNotParked(token);
@@ -184,9 +180,9 @@ export async function bindDevice(token: string, userId: string): Promise<BindRes
 		client_device_id: clientDeviceId,
 		client_platform: "desktop-windows",
 		client_version: CLIENT_VERSION,
-		device_name: `pi-${userId.slice(0, 8) || "desktop"}`,
+		device_name: deviceName(),
 		os: "windows",
-		os_version: "10.0.19045",
+		os_version: clientOsVersion(),
 		application: "desktop",
 		push_permission: "unknown",
 	};
@@ -196,14 +192,7 @@ export async function bindDevice(token: string, userId: string): Promise<BindRes
 		response = await fetch(`${authBase()}${DEVICE_BIND_PATH}`, {
 			method: "POST",
 			headers: {
-				...identityHeaders({
-					"x-client-platform": "desktop-windows",
-					"x-client-device-id": clientDeviceId,
-					"x-request-id": randomUUID(),
-				}),
-				"Content-Type": "application/json",
-				Accept: "application/json",
-				Authorization: `Bearer ${token}`,
+				...deviceHeaders(token, clientDeviceId),
 			},
 			body: JSON.stringify(body),
 		});
@@ -264,15 +253,8 @@ export async function heartbeatDevice(token: string, userId: string): Promise<bo
 			const response = await fetch(`${authBase()}${DEVICE_HEARTBEAT_PATH}`, {
 				method: "POST",
 				headers: {
-					...identityHeaders({
-						"x-client-platform": "desktop-windows",
-						"x-client-device-id": record.clientDeviceId,
-					}),
-					"Content-Type": "application/json",
-					Accept: "application/json",
-					Authorization: `Bearer ${token}`,
+					...deviceHeaders(token, record.clientDeviceId),
 				},
-				body: "{}",
 			});
 			const text = await response.text();
 			throwIfRiskBlock(token, parseErrorEnvelope(text), response.status);

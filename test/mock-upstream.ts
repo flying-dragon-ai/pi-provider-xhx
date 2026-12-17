@@ -131,75 +131,47 @@ const DEFAULT_CATALOG = {
 };
 
 
-const OFFICIAL_CHAT_REQUIREMENTS: { header: string; value?: RegExp }[] = [
+/** The two headers `startHostedModelRelay` puts on a chat request. */
+const OFFICIAL_CHAT_HEADERS: { header: string; value: RegExp }[] = [
 	{ header: "content-type", value: /^application\/json$/ },
-	{ header: "accept", value: /^application\/json$/ },
-	{ header: "user-agent", value: /raccoon-work\/1\.3\.2 .*Electron\/41\.0\.1/ },
 	{ header: "authorization", value: /^Bearer .+/ },
-	{ header: "x-client-name", value: /^raccoon-work$/ },
-	{ header: "x-client-platform", value: /^desktop-windows$/ },
-	{ header: "x-client-version", value: /^1\.3\.2$/ },
-	{ header: "x-client-os-version", value: /^10\.0\.\d+$/ },
-	{ header: "x-client-channel", value: /^official$/ },
 ];
 
-const FORBIDDEN_CHAT_HEADERS = [
-	"x-request-id",
-	"x-client-device-id",
-	"x-client-page",
-	"x-stainless-lang",
-	"x-stainless-package-version",
-	"x-stainless-raw-response",
-	"x-stainless-helper-method",
-	"x-raccoon-session-id",
-	"x-raccoon-turn-id",
-	"x-raccoon-title",
-];
-
+/** Node adds these to a `https.request`; they are not the client's doing. */
+const TRANSPORT_CHAT_HEADERS = new Set(["host", "connection", "content-length"]);
 function firstHeader(req: IncomingMessage, header: string): string | undefined {
 	const value = req.headers[header];
 	const actual = Array.isArray(value) ? value[0] : value;
 	return actual ?? undefined;
 }
 
-/** Answer the 429/200109 risk verdict for any chat request the official agent cannot send. */
+const RISK_VERDICT = {
+	error: {
+		code: 200109,
+		message:
+			"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
+		type: "rate_limit_error",
+	},
+};
+
+/**
+ * Answer the 429/200109 risk verdict for any chat request the official client
+ * cannot send. The 1.3.3 relay sends exactly two headers; a request carrying a
+ * user agent, an `Accept`, an `x-client-*` or an `accept-encoding` is a shape
+ * the current client cannot produce.
+ */
 function rejectUnofficialChat(req: IncomingMessage, res: ServerResponse): boolean {
-	for (const { header, value } of OFFICIAL_CHAT_REQUIREMENTS) {
+	for (const { header, value } of OFFICIAL_CHAT_HEADERS) {
 		const actual = firstHeader(req, header);
-		if (actual === undefined || (value !== undefined && !value.test(actual))) {
-			sendJson(res, 429, {
-				error: {
-					code: 200109,
-					message:
-						"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
-					type: "rate_limit_error",
-				},
-			});
+		if (actual === undefined || !value.test(actual)) {
+			sendJson(res, 429, RISK_VERDICT);
 			return true;
 		}
 	}
-	for (const header of FORBIDDEN_CHAT_HEADERS) {
-		if (firstHeader(req, header) !== undefined) {
-			sendJson(res, 429, {
-				error: {
-					code: 200109,
-					message:
-						"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
-					type: "rate_limit_error",
-				},
-			});
-			return true;
-		}
-	}
-	if (firstHeader(req, "x-org-code") === "") {
-		sendJson(res, 429, {
-			error: {
-				code: 200109,
-				message:
-					"检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在几小时后自动解除，期间不支持提前恢复",
-				type: "rate_limit_error",
-			},
-		});
+	for (const header of Object.keys(req.headers)) {
+		if (TRANSPORT_CHAT_HEADERS.has(header)) continue;
+		if (OFFICIAL_CHAT_HEADERS.some((rule) => rule.header === header)) continue;
+		sendJson(res, 429, RISK_VERDICT);
 		return true;
 	}
 	return false;

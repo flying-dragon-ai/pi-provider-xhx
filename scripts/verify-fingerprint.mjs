@@ -2,13 +2,17 @@
 /**
  * One-to-one check of the disguise.
  *
- * Captures the request this extension actually sends, compares it field by field
- * against `docs/fingerprint.json` (the official 1.3.2 request, derived from the
- * client's own bundle), and reports every difference together with the
+ * Captures the requests this extension actually sends, compares them field by
+ * field against `docs/fingerprint.json` (the official 1.3.3 requests, derived
+ * from the client's own bundle), and reports every difference together with the
  * provenance of the expected value.
  *
+ * The check is a full-shape comparison, not a whitelist: a header that is
+ * neither in the spec nor in the transport's own set fails, because a header the
+ * official client cannot produce is exactly the divergence this exists to catch.
+ *
  *   node scripts/verify-fingerprint.mjs           # offline, against a local recorder
- *   node scripts/verify-fingerprint.mjs --live    # also replay the same request at the real gateway
+ *   node scripts/verify-fingerprint.mjs --live    # also replay the chat request at the real gateway
  *
  * Exit 0 = every field matches, 1 = drift, 2 = could not run.
  *
@@ -18,7 +22,7 @@
 
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -38,7 +42,7 @@ const TOKEN = (() => {
 	}
 })();
 
-/** A JWT-shaped token: the header builder reads the account id out of it. */
+/** A JWT-shaped token: the device store keys on the account id inside it. */
 function fakeJwt() {
 	const enc = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 	return `${enc({ alg: "HS256", typ: "JWT" })}.${enc({ sub: "verify-fingerprint", exp: 4_102_444_800 })}.sig`;
@@ -86,7 +90,7 @@ const SSE = [
 	"",
 ].join("\n");
 
-/** Records every request and answers the two endpoints the extension calls. */
+/** Records every request and answers the endpoints the extension calls. */
 function startRecorder() {
 	const seen = [];
 	const server = createServer((req, res) => {
@@ -99,6 +103,11 @@ function startRecorder() {
 			if (req.url?.includes("model_catalog")) {
 				res.writeHead(200, { "Content-Type": "application/json" });
 				res.end(JSON.stringify(CATALOG));
+				return;
+			}
+			if (req.url?.includes("devices_current_bind")) {
+				res.writeHead(200, { "Content-Type": "application/json" });
+				res.end(JSON.stringify({ code: 0, data: { device_id: "dev-verify", trusted_device: true } }));
 				return;
 			}
 			if (req.url?.includes("chat/completions")) {
@@ -125,7 +134,7 @@ async function loadSources() {
 	mkdirSync(cache, { recursive: true });
 	const dir = mkdtempSync(join(cache, "xhx-fingerprint-"));
 	await build({
-		entryPoints: ["src/stream.ts", "src/catalog.ts"],
+		entryPoints: ["src/stream.ts", "src/catalog.ts", "src/device.ts"],
 		bundle: true,
 		platform: "node",
 		format: "esm",
@@ -135,7 +144,8 @@ async function loadSources() {
 	});
 	const stream = await import(pathToFileURL(join(dir, "stream.js")).href);
 	const catalog = await import(pathToFileURL(join(dir, "catalog.js")).href);
-	return { stream, catalog, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+	const device = await import(pathToFileURL(join(dir, "device.js")).href);
+	return { stream, catalog, device, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 function model(baseUrl) {
@@ -162,21 +172,38 @@ function model(baseUrl) {
 	};
 }
 
-/** Compare one header set against the spec. Returns rows and a failure count. */
+/**
+ * Compare one header set against a spec section. Returns rows and a failure
+ * count. `transportHeaders` are the ones the HTTP layer adds on its own; they
+ * are allowed but still checked when the spec pins a value.
+ */
 function compareHeaders(label, actual, spec) {
 	const rows = [];
 	let failures = 0;
 	const lower = new Map(Object.entries(actual).map(([key, value]) => [key.toLowerCase(), value]));
+	const allowed = new Set([
+		...Object.keys(spec.headers),
+		...Object.keys(spec.transportHeaders ?? {}),
+	]);
 
 	for (const [name, rule] of Object.entries(spec.headers)) {
 		const value = lower.get(name);
 		if (value === undefined) {
+			if (rule.optional === true) continue;
 			rows.push({ label, field: name, expected: rule.value ?? rule.pattern, actual: "(absent)", source: rule.source, ok: false });
 			failures += 1;
 			continue;
 		}
 		const ok = rule.value !== undefined ? value === rule.value : new RegExp(rule.pattern).test(value);
 		rows.push({ label, field: name, expected: rule.value ?? `~${rule.pattern}`, actual: value, source: rule.source, ok });
+		if (!ok) failures += 1;
+	}
+
+	for (const [name, rule] of Object.entries(spec.transportHeaders ?? {})) {
+		const value = lower.get(name);
+		if (value === undefined || rule.value === undefined) continue;
+		const ok = value === rule.value;
+		rows.push({ label, field: name, expected: rule.value, actual: value, source: rule.source, ok });
 		if (!ok) failures += 1;
 	}
 
@@ -187,22 +214,29 @@ function compareHeaders(label, actual, spec) {
 		if (!ok) failures += 1;
 	}
 
+	// Full shape: a header nobody expected is a divergence, not a detail.
+	for (const name of lower.keys()) {
+		if (allowed.has(name)) continue;
+		rows.push({ label, field: name, expected: "(absent)", actual: lower.get(name), source: "unexpected", ok: false });
+		failures += 1;
+	}
+
 	return { rows, failures };
 }
 
-function compareBody(actual, spec) {
+function compareBody(label, actual, spec) {
 	const rows = [];
 	let failures = 0;
 	const body = JSON.parse(actual || "{}");
 	for (const field of spec.required) {
 		const ok = Object.hasOwn(body, field);
-		rows.push({ label: "chat body", field, expected: "(present)", actual: ok ? "present" : "(absent)", source: "bundle", ok });
+		rows.push({ label, field, expected: "(present)", actual: ok ? "present" : "(absent)", source: "bundle", ok });
 		if (!ok) failures += 1;
 	}
 	for (const field of spec.forbidden) {
 		const ok = !Object.hasOwn(body, field);
 		rows.push({
-			label: "chat body",
+			label,
 			field,
 			expected: "(absent)",
 			actual: ok ? "(absent)" : JSON.stringify(body[field]),
@@ -225,9 +259,12 @@ function print(rows) {
 
 async function main() {
 	const recorder = await startRecorder();
-	const { stream, catalog, cleanup } = await loadSources();
+	const { stream, catalog, device, cleanup } = await loadSources();
+	const storeDir = mkdtempSync(join(tmpdir(), "xhx-verify-"));
 	process.env.XHX_ORIGIN = recorder.origin;
 	process.env.XHX_MIN_INTERVAL_MS = "0";
+	process.env.XHX_DEVICE_STORE = join(storeDir, "device.json");
+	delete process.env.XHX_ORG_CODE;
 
 	const token = fakeJwt();
 	let rows = [];
@@ -245,16 +282,31 @@ async function main() {
 			if (event.type === "error") throw new Error(event.error?.errorMessage ?? "stream failed");
 		}
 		await catalog.fetchCatalog(token);
+		await device.bindDevice(token, "verify-fingerprint");
 
 		const chat = recorder.seen.find((entry) => entry.path?.includes("chat/completions"));
 		const control = recorder.seen.find((entry) => entry.path?.includes("model_catalog"));
-		if (!chat || !control) throw new Error("the recorder did not see both requests");
+		const bind = recorder.seen.find((entry) => entry.path?.includes("devices_current_bind"));
+		if (!chat || !control || !bind) throw new Error("the recorder did not see all three requests");
 
 		const chatHeaders = compareHeaders("chat", chat.headers, SPEC.chat);
-		const chatBody = compareBody(chat.body, SPEC.chat.body);
-		const controlHeaders = compareHeaders("control plane", control.headers, SPEC.controlPlane);
-		rows = [...chatHeaders.rows, ...chatBody.rows, ...controlHeaders.rows];
-		failures = chatHeaders.failures + chatBody.failures + controlHeaders.failures;
+		const chatBody = compareBody("chat body", chat.body, SPEC.chat.body);
+		const catalogHeaders = compareHeaders("catalog", control.headers, SPEC.catalog);
+		const deviceHeaders = compareHeaders("device", bind.headers, SPEC.device);
+		const deviceBody = compareBody("device body", bind.body, SPEC.device.body);
+		rows = [
+			...chatHeaders.rows,
+			...chatBody.rows,
+			...catalogHeaders.rows,
+			...deviceHeaders.rows,
+			...deviceBody.rows,
+		];
+		failures =
+			chatHeaders.failures +
+			chatBody.failures +
+			catalogHeaders.failures +
+			deviceHeaders.failures +
+			deviceBody.failures;
 
 		console.log(`${SPEC.client} — ${SPEC.derivedFrom}`);
 		console.log(`captured ${recorder.seen.length} request(s) from the real code path\n`);
@@ -282,6 +334,7 @@ async function main() {
 		console.log(`\n${failures === 0 ? "match: every field agrees with the official client" : `${failures} field(s) differ`}`);
 	} finally {
 		cleanup();
+		rmSync(storeDir, { recursive: true, force: true });
 		await recorder.close();
 	}
 

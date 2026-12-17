@@ -143,13 +143,22 @@ describe("streamXhx", () => {
 		expect(request?.path).toBe("/api/web/llm/v2/chat/completions");
 		expect(body.stream).toBe(true);
 		expect(body.max_tokens).toBe(100_000);
-		// The 1.3.2 client sends no `verbose` and no Python-agent headers.
+		// The 1.3.3 relay sends two headers and nothing else.
 		expect(body.verbose).toBeUndefined();
 		expect(request?.headers.authorization).toBe(`Bearer ${mock.validAccessToken()}`);
-		expect(request?.headers["user-agent"]).toContain("raccoon-work/1.3.2");
-		expect(request?.headers["x-org-code"]).toBeUndefined();
-		expect(request?.headers["x-stainless-package-version"]).toBeUndefined();
-		expect(request?.headers["x-raccoon-session-id"]).toBeUndefined();
+		expect(request?.headers["content-type"]).toBe("application/json");
+		for (const absent of [
+			"user-agent",
+			"accept",
+			"accept-encoding",
+			"x-client-name",
+			"x-client-version",
+			"x-org-code",
+			"x-stainless-package-version",
+			"x-raccoon-session-id",
+		]) {
+			expect(request?.headers[absent]).toBeUndefined();
+		}
 	});
 
 	it("sends raccoon_thinking_level for the selected level", async () => {
@@ -461,13 +470,17 @@ describe("streamXhx", () => {
 				followup = fetchBalance(apiKey).catch((error: unknown) => error);
 			},
 		});
-		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body, {
-			status: 503, headers: { "content-type": "text/event-stream; charset=utf-8" },
-		}));
-		const { final } = await collect(streamXhx(model(), userContext, { apiKey }));
+		let calls = 0;
+		const fetch: typeof globalThis.fetch = async () => {
+			calls += 1;
+			return new Response(body, {
+				status: 503, headers: { "content-type": "text/event-stream; charset=utf-8" },
+			});
+		};
+		const { final } = await collect(streamXhx(model(), userContext, { apiKey, fetch }));
 		expect(final?.errorMessage).toContain("200109");
 		expect(await followup).toMatchObject({ message: expect.stringContaining("本地冷却") });
-		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(calls).toBe(1);
 	});
 
 	it("cancels a refused event stream without changing the streaming verdict for other accounts", async () => {
@@ -665,7 +678,7 @@ describe("streamXhx", () => {
 		}
 	});
 
-	it("honors injected fetch, callbacks, headers, tool choice and sampling parameters", async () => {
+	it("honors injected fetch, callbacks, tool choice and sampling parameters", async () => {
 		const context = normalizeContext({
 			messages: [{ role: "user", content: "hello", timestamp: 0 }],
 			tools: [{ name: "read_file", description: "Read", parameters: { type: "object" } }],
@@ -699,8 +712,9 @@ describe("streamXhx", () => {
 		expect(body.tool_choice).toBe("none");
 		expect(body.top_p).toBe(0.7);
 		expect(body.top_k).toBe(10);
-		expect(request?.headers["x-model-header"]).toBe("present");
-		expect(request?.headers["x-org-code"]).toBe("org-from-options");
+		// Caller headers are dropped: the official chat request carries two headers.
+		expect(request?.headers["x-model-header"]).toBeUndefined();
+		expect(request?.headers["x-org-code"]).toBeUndefined();
 	});
 
 	it("honors the request timeout", async () => {
@@ -1008,12 +1022,12 @@ describe("streamXhx", () => {
 			delete process.env.XHX_MAX_TOKENS;
 		}
 	});
-	it("reports the official client identity on every model call", async () => {
+	it("reports no client identity on a model call", async () => {
 		await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		const request = mock.requests.find((r) => r.path.endsWith("/chat/completions"));
-		expect(request?.headers["x-client-name"]).toBe("raccoon-work");
-		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
-		expect(request?.headers["x-client-version"]).toBe("1.3.2");
-		expect(request?.headers["x-client-channel"]).toBe("official");
+		expect(request?.headers["content-type"]).toBe("application/json");
+		for (const absent of ["user-agent", "accept", "x-client-name", "x-client-platform", "x-client-version", "x-client-channel"]) {
+			expect(request?.headers[absent]).toBeUndefined();
+		}
 	});
 });

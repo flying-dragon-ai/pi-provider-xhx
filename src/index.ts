@@ -6,7 +6,7 @@
  * layer, and converts each non-streaming gateway response into pi's event stream.
  */
 
-import type { ExtensionAPI, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
 import type { RefreshModelsContext } from "@earendil-works/pi-ai";
 import { getApiKey, loginXhx, refreshXhx } from "./auth.ts";
 import { heartbeatDevice } from "./device.ts";
@@ -88,6 +88,38 @@ async function refreshModels(context: RefreshModelsContext): Promise<ProviderMod
 	}
 }
 
+/**
+ * How often the bound device reports in. The desktop client heartbeats on a
+ * timer; a device that binds once and then goes silent is a shape the gateway
+ * can read as offline, and the trusted-device flag is what the daily grant
+ * hangs on.
+ */
+const HEARTBEAT_INTERVAL_MS = 10 * 60 * 1000;
+const HEARTBEAT_JITTER_MS = 90 * 1000;
+
+let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function heartbeat(ctx: ExtensionContext): Promise<void> {
+	const token = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER_ID);
+	const userId = token ? jwtUserId(token) : "";
+	if (token && userId) await heartbeatDevice(token, userId);
+}
+
+/**
+ * Re-arm after each beat rather than using `setInterval`, so the period carries
+ * fresh jitter instead of settling into a machine-perfect cadence. The timer is
+ * unref'd: a heartbeat must never be the reason the process stays alive.
+ */
+function scheduleHeartbeat(ctx: ExtensionContext): void {
+	if (heartbeatTimer !== undefined) return;
+	heartbeatTimer = setTimeout(() => {
+		heartbeatTimer = undefined;
+		void heartbeat(ctx).catch(() => {});
+		scheduleHeartbeat(ctx);
+	}, HEARTBEAT_INTERVAL_MS + Math.floor(Math.random() * HEARTBEAT_JITTER_MS));
+	heartbeatTimer.unref();
+}
+
 export default function xhxExtension(pi: ExtensionAPI): void {
 	pi.registerProvider(PROVIDER_ID, {
 		name: PROVIDER_NAME,
@@ -114,15 +146,19 @@ export default function xhxExtension(pi: ExtensionAPI): void {
 			.refresh({ allowNetwork: true, providers: [PROVIDER_ID], signal: AbortSignal.timeout(8_000) })
 			.catch(() => {});
 
-		// Keep the bound device marked online, the way the official client does.
-		void ctx.modelRegistry
-			.getApiKeyForProvider(PROVIDER_ID)
-			.then((token) => {
-				const userId = token ? jwtUserId(token) : "";
-				if (token && userId) return heartbeatDevice(token, userId);
-				return false;
-			})
-			.catch(() => {});
+		// Keep the bound device marked online, the way the official client does:
+		// once at session start, then on a jittered interval. A device that binds
+		// once and never reports again is a shape the desktop client cannot
+		// produce, and the gateway can read it as offline.
+		void heartbeat(ctx);
+		scheduleHeartbeat(ctx);
+	});
+
+	pi.on("session_shutdown", () => {
+		if (heartbeatTimer !== undefined) {
+			clearTimeout(heartbeatTimer);
+			heartbeatTimer = undefined;
+		}
 	});
 
 	registerCommands(pi);

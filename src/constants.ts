@@ -8,6 +8,7 @@
  * answers 307, and `auth/v1/refresh` answers `code=100002` for a malformed
  * token.
  */
+import { platform, release } from "node:os";
 
 export const PROVIDER_ID = "xhx";
 export const PROVIDER_NAME = "小浣熊 (Raccoon)";
@@ -26,15 +27,18 @@ export const CALLBACK_PATH = "/callback";
 /** Upstream business code for "authorization code already used or expired". */
 export const CODE_EXPIRED = 200035;
 /**
- * Client identity the official desktop app reports on every request.
+ * Client identity the official desktop app reports.
  *
- * `resolveDesktopClientPlatform('win32')` in the 1.3.2 bundle returns
- * `desktop-windows` — the `-x64` suffix was a 1.1.9-era value.
+ * `resolveDesktopClientPlatform('win32')` in the 1.3.3 bundle returns
+ * `desktop-windows` — the `-x64` suffix was a 1.1.9-era value. The version is
+ * `app.getVersion()`, read from the app's own `package.json`.
+ *
+ * There is no client name and no channel. 1.3.3 contains neither `raccoon-work`
+ * nor `official` as a header value; both were 1.3.2-era strings that the current
+ * client cannot produce.
  */
-export const CLIENT_NAME = "raccoon-work";
 export const CLIENT_PLATFORM = "desktop-windows";
-export const CLIENT_VERSION = "1.3.2";
-export const CLIENT_CHANNEL = "official";
+export const CLIENT_VERSION = "1.3.3";
 
 /** Trusted-device endpoints (auth domain). The server assigns the device id. */
 export const DEVICE_BIND_PATH = "/devices_current_bind";
@@ -43,19 +47,43 @@ export const DEVICE_HEARTBEAT_PATH = "/devices_current_heartbeat";
 /** Refresh this long before the JWT `exp` so a request never races expiry. */
 export const EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
+
+let cachedOsVersion: string | undefined;
+
 /**
- * The control plane is the Electron shell, and an Electron shell reports itself:
- * `<platform> AppleWebKit/537.36 (KHTML, like Gecko) <app>/<version> Chrome/<chrome>
- * Electron/<electron> Safari/537.36`. A bare Chrome agent is a shape the official
- * client cannot produce — no Electron app omits its own name and runtime.
+ * The OS build the desktop client declares.
  *
- * The macOS capture of desktop 1.3.2 is `Mozilla/5.0 (Macintosh; Intel Mac OS X
- * 10_15_7) … raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36`;
- * only the platform token is swapped here, because this extension reports
- * `desktop-windows`.
+ * The `os_version` field of the device-bind body. `buildDesktopDeviceMetadata`
+ * in the 1.3.3 bundle passes `os.release()` straight through, so this returns
+ * the same string the official client would report for this machine.
+ *
+ * Environment first (tests and mirrors), then the Windows build number, then
+ * the documented baseline.
  */
-export const USER_AGENT =
-	"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36";
+export function clientOsVersion(env?: Record<string, string>): string {
+	for (const key of ["RACCOON_CLIENT_OS_VERSION", "XHX_CLIENT_OS_VERSION"] as const) {
+		const raw = (env?.[key] ?? process.env[key])?.trim();
+		if (raw !== undefined && raw !== "" && raw.length <= 256 && /^[\x20-\x7e]+$/.test(raw)) return raw;
+	}
+	if (cachedOsVersion !== undefined) return cachedOsVersion;
+	cachedOsVersion = platform() === "win32" ? release() : "10.0.22631";
+	return cachedOsVersion;
+}
+
+/**
+ * `X-Org-Code` on the catalog request.
+ *
+ * `hostedModels.request` attaches the office identity when the account belongs
+ * to one and omits the header entirely for a personal account. An empty or
+ * `personal` value must not be sent: the header's presence is what the gateway
+ * reads, not its content.
+ */
+export function orgCode(env?: Record<string, string>): string | undefined {
+	const raw = (env?.XHX_ORG_CODE ?? process.env.XHX_ORG_CODE)?.trim();
+	if (raw === undefined || raw === "" || raw.length > 256 || !/^[\x20-\x7e]+$/.test(raw)) return undefined;
+	if (/^personal$/i.test(raw)) return undefined;
+	return raw;
+}
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000;
 export const DEFAULT_MAX_TOKENS = 32_768;

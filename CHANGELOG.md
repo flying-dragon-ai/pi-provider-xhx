@@ -3,10 +3,48 @@
 
 ## [Unreleased]
 
-- Stop chat on structured account refusals (`200108` or `200109`), including those in an
-  error event stream. Do not retry the request on another route.
-- Share the local `200109` hold across chat, model refresh, device operations, account commands
-  and token refresh. The deadline is local to this process and does not predict account recovery.
+## [1.4.0] - 2026-12-17
+
+The disguise was built on a 1.3.2 capture that the current client no longer produces. Desktop 1.3.3
+sends almost nothing on a chat request, so the extension now sends almost nothing too.
+
+- **Chat requests carry two headers.** `startHostedModelRelay` in the 1.3.3 main process forwards the
+  agent's body with `node:https.request` and exactly `content-type: application/json` plus
+  `authorization: Bearer <token>`. Node adds `Host`, `Connection: close` and `Content-Length`. There
+  is no user agent, no `Accept`, no `x-client-*` and no `accept-encoding` on an official chat
+  request, and the extension no longer sends any of them.
+- **The chat path uses `node:https`, not `fetch`.** undici adds `accept`, `accept-language`,
+  `sec-fetch-mode`, `user-agent` and `accept-encoding` on its own; a raw `https.request` adds only
+  the three transport headers. `src/transport.ts` wraps the result in a `Response`, so the rest of
+  the request path is unchanged.
+- **Caller headers are dropped, not merged.** `model.headers` and `options.headers` no longer reach
+  the wire. A half-overridden fingerprint is the failure mode the module exists to prevent.
+- **`x-client-os-version` and `x-client-channel` are gone.** Neither string exists anywhere in the
+  1.3.3 bundle; both were 1.3.2-era values that the current client cannot produce.
+- **The catalog request is `Authorization` plus optional `X-Org-Code`**, matching
+  `createHostedModels.request`. The device bind and heartbeat carry the six headers
+  `DesktopTrustedDeviceApi.request` sends, and the heartbeat no longer sends a body.
+- **The bind payload is internally consistent.** `os_version` is `os.release()` — the same value the
+  header used to report — instead of a hardcoded `10.0.19045`, and `device_name` is the machine host
+  name instead of `pi-<account>`, which named the tool rather than the machine.
+- **The heartbeat repeats.** It used to fire once at session start; the desktop client keeps the
+  device marked online on a timer. It now re-arms on a jittered ten-minute interval, `unref`'d so it
+  can never keep the process alive, and is cleared on `session_shutdown`.
+- **The inter-request spacing carries jitter.** A fixed 400 ms cadence is itself a fingerprint; the
+  interval is now 400–560 ms.
+- **`verify-fingerprint.mjs` is a full-shape check.** It drives `streamXhx`, `fetchCatalog` and
+  `bindDevice` against a recorder and fails on any header that is neither in the spec nor in the
+  transport's own set — a whitelist cannot catch a header nobody expected. `docs/fingerprint.json`
+  records the 1.3.3 requests with provenance, and `scripts/dump-wire.mjs` prints the raw request
+  head when a capture is what you need.
+- **Account refusals end the turn.** A structured `200108` or `200109` — including one inside an
+  error event stream — stops the request instead of triggering a route fallback, and a confirmed
+  `200109` also stops requests that were prepared but not yet sent.
+- **The local hold is shared.** Chat, model refresh, device operations, account commands and token
+  refresh all read the same process-local `200109` deadline. It is a local cooldown, not a prediction
+  of account recovery.
+- Verified: 62 fields match, and the replayed chat request answers HTTP 200 on the live gateway.
+
 
 ## [1.3.1] - 2026-12-17
 

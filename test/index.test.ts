@@ -60,8 +60,13 @@ describe("device binding", () => {
 		const request = mock.requests.find((r) => r.path.endsWith("/devices_current_bind"));
 		expect(request?.headers["x-client-device-id"]).toBeTruthy();
 		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
-		// The control plane is the Electron shell: a browser agent, never `undici`.
-		expect(request?.headers["user-agent"]).toMatch(/^Mozilla\/5\.0 \(Windows NT 10\.0/);
+		// `DesktopTrustedDeviceApi.request` sends no user agent and no `Accept`.
+		expect(request?.headers["user-agent"]).not.toMatch(/Mozilla/);
+		// undici's own default, which is what the official client's `fetch` sends too.
+		expect(request?.headers["accept"]).toBe("*/*");
+		expect(request?.headers["x-client-name"]).toBeUndefined();
+		expect(request?.headers["x-client-version"]).toBe("1.3.3");
+		expect(request?.headers["x-request-id"]).toBeTruthy();
 		const body = JSON.parse(request?.body ?? "{}") as Record<string, string>;
 		expect(body.client_platform).toBe("desktop-windows");
 		expect(body.application).toBe("desktop");
@@ -91,7 +96,11 @@ describe("device binding", () => {
 		const request = mock.requests.find((r) => r.path.endsWith("/devices_current_heartbeat"));
 		expect(request?.headers["x-client-device-id"]).toBeTruthy();
 		expect(request?.headers["x-client-platform"]).toBe("desktop-windows");
-		expect(request?.headers["user-agent"]).toMatch(/^Mozilla\/5\.0 \(Windows NT 10\.0/);
+		expect(request?.headers["user-agent"]).not.toMatch(/Mozilla/);
+		expect(request?.headers["accept"]).toBe("*/*");
+		expect(request?.headers["x-client-version"]).toBe("1.3.3");
+		// The official heartbeat carries no body at all.
+		expect(request?.body).toBe("");
 	});
 
 	it("skips the heartbeat when the account was never bound", async () => {
@@ -167,9 +176,9 @@ describe("extension factory", () => {
 		expect(commands).toEqual(["xhx", "xhx-balance", "xhx-checkin", "xhx-bind", "xhx-models"]);
 	});
 
-	it("asks for a network catalog refresh on session start", () => {
+	it("asks for a network catalog refresh on session start and clears the heartbeat on shutdown", () => {
 		const { events } = load();
-		expect(events).toEqual(["session_start"]);
+		expect(events).toEqual(["session_start", "session_shutdown"]);
 	});
 
 	it("returns the fallback catalog when no credential is available", async () => {

@@ -172,59 +172,60 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 
 ### Official-client identity
 
-Chat requests carry the **official desktop client 1.3.2 identity**. Desktop 1.3.2 no longer sends
-model calls from a Python agent: the `box-agent-acp` runtime that ships beside it contains no
-`chat/completions` string at all, and the app bundles the OpenAI JavaScript stack instead
-(`@ai-sdk/openai` 1.3.24 over `openai` 4.104.0). What 1.3.2 puts on a chat request is the same
-desktop identity it puts on every other request.
+Chat requests carry the **official desktop client 1.3.3 identity**, which is almost nothing. Desktop
+1.3.3 does not send model calls from the renderer, from an SDK, or from the Python agent:
+`startHostedModelRelay` in the main process forwards the agent's body to
+`/api/web/llm/v2/chat/completions` with `node:https.request` and exactly two headers.
 
 ```text
-Content-Type: application/json
-Accept: application/json
-User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36
-Authorization: Bearer <token>
-x-client-name: raccoon-work
-x-client-platform: desktop-windows-x64
-x-client-version: 1.3.2
-x-client-os-version: 10.0.<Windows build>
-x-client-channel: official
-X-Org-Code: <only for organization accounts>
+content-type: application/json
+authorization: Bearer <token>
 ```
 
-`raccoon-work` is the app's `clientName` from its own `package.json`, not the npm package name
-(`@raccoon/office-desktop`). The 1.1.9 Python-agent fingerprint — `AsyncOpenAI/Python 2.8.0`, the
-`X-Stainless-*` set, `X-RACCOON-Session-ID` / `Turn-ID` / `Title` — is gone: none of those strings
-exist anywhere in the 1.3.2 bundle, so sending them is a shape the current official client cannot
-produce. Relay-only headers such as `X-Request-Id` are filtered, and `X-Org-Code` is omitted for
-personal accounts instead of being sent empty.
+Node adds `Host`, `Connection: close` and `Content-Length`. There is no user agent, no `Accept`, no
+`x-client-*`, and no `accept-encoding` on an official chat request. The 1.1.9 Python-agent set
+(`AsyncOpenAI/Python 2.8.0`, `X-Stainless-*`, `X-RACCOON-Session-ID` / `Turn-ID` / `Title`) and the
+1.3.2 desktop set (`raccoon-work`, `x-client-channel: official`, `x-client-os-version`) are both
+absent from the 1.3.3 bundle, so sending either is a shape the current client cannot produce.
 
-Device binding remains a separate **control-plane** concern. It reports the same Electron agent and
-the same `raccoon-work` identity; `/xhx-bind` and the session-start heartbeat use the stored
-`client_device_id` for trusted-device state and the daily grant. The chat path does not send
-`x-client-device-id`, so model calls never mix control-plane state into the request.
+That is why the chat path uses `node:https` rather than `fetch`: undici adds `accept`,
+`accept-language`, `sec-fetch-mode`, `user-agent` and `accept-encoding` on its own, and none of them
+belong on this request. Caller headers are dropped rather than merged, for the same reason.
 
-`RACCOON_CLIENT_OS_VERSION` overrides the reported build; otherwise the extension reads the Windows
-build number once and falls back to `10.0.22631`.
+The control plane keeps the shapes the bundle actually uses:
+
+| Path | Transport | Headers |
+| --- | --- | --- |
+| `model_catalog` | `fetch` | `Authorization`, optional `X-Org-Code` |
+| `devices_current_bind` / `_heartbeat` | `fetch` | `Authorization`, `Content-Type`, `X-Client-Platform`, `X-Client-Device-ID`, `X-Client-Version`, `X-Request-Id` |
+
+The heartbeat carries no body. `device_name` is the machine host name, `os_version` is
+`os.release()`, and `client_device_id_source` is `unknown` — all three read straight out of
+`buildDesktopDeviceMetadata` and `DesktopTrustedDeviceApi`.
+
+`RACCOON_CLIENT_OS_VERSION` overrides the reported build.
 
 ### Checking the disguise
 
-`docs/fingerprint.json` is the official 1.3.2 request, field by field, with the provenance of
-every value: `bundle` (read out of the client's own `app.asar`), `capture` (seen on a real 1.3.2
-request), or `inferred` (reasoned from the bundle but not directly observed).
+`docs/fingerprint.json` is the official 1.3.3 request, field by field, with the provenance of every
+value: `bundle` (read out of the client's own `app.asar`), `capture` (seen on a real request), or
+`inferred` (reasoned from the bundle but not directly observed).
 
-In the repository, `npm run verify:fingerprint` boots a recording HTTP server, runs the real `streamXhx` and
-`fetchCatalog` paths against it, and diffs the captured request against that spec — every header,
-every forbidden header, and the body fields. Each row prints its provenance, so a field that is
-only inferred is visible as such rather than passing silently.
+`npm run verify:fingerprint` boots a recording HTTP server, runs the real `streamXhx`,
+`fetchCatalog` and `bindDevice` paths against it, and diffs the captured requests against that spec.
+It is a full-shape comparison, not a whitelist: a header that is neither in the spec nor in the
+transport's own set fails, because a header the official client cannot produce is exactly the
+divergence this exists to catch.
 
 ```text
-  ok   chat          x-client-name                raccoon-work                                   [bundle]
-  ok   chat          x-client-platform            desktop-windows                                [bundle]
-  ok   chat          x-raccoon-session-id         (absent)                                       [bundle]
+  ok   chat          content-type                 application/json                               [bundle]
+  ok   chat          connection                   close                                          [bundle]
+  ok   chat          user-agent                   (absent)                                       [bundle]
+  ok   chat          x-client-name                (absent)                                       [bundle]
   ok   chat body     verbose                      (absent)                                       [bundle]
 ```
 
-`npm run verify:fingerprint -- --live` additionally replays the captured request at the real
+`npm run verify:fingerprint -- --live` additionally replays the captured chat request at the real
 gateway and fails on a non-2xx or a `200109`/`200108` risk verdict. The check runs as part of
 `autoresearch.checks.sh`, so a change that drifts the fingerprint fails the gate.
 

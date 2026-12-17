@@ -35,6 +35,7 @@ import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai
 import { llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 import { chatHeaders } from "./chat-headers.ts";
+import { type FetchLike, officialFetch } from "./transport.ts";
 import {
 	AccountParkedError,
 	assertAccountNotParked,
@@ -82,6 +83,17 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 	});
 }
 
+/**
+ * A fixed interval is itself a fingerprint. A desktop app driven by a person
+ * does not issue requests at exactly 400 ms, and a perfectly regular cadence is
+ * the cheapest thing for a rate model to key on. The jitter is bounded to 40%
+ * of the interval so the spacing stays a risk-control measure rather than
+ * becoming a delay.
+ */
+function intervalJitter(interval: number): number {
+	return Math.floor(Math.random() * interval * 0.4);
+}
+
 let lastRequestAt = 0;
 let throttleQueue: Promise<void> = Promise.resolve();
 
@@ -91,7 +103,7 @@ async function throttle(signal?: AbortSignal, env?: Record<string, string>): Pro
 	if (interval <= 0) return;
 	const run = throttleQueue.then(async () => {
 		if (signal?.aborted) throw signal.reason ?? new Error("Request was aborted");
-		const wait = lastRequestAt + interval - Date.now();
+		const wait = lastRequestAt + interval + intervalJitter(interval) - Date.now();
 		if (wait > 0) await sleep(wait, signal);
 		lastRequestAt = Date.now();
 	});
@@ -99,6 +111,7 @@ async function throttle(signal?: AbortSignal, env?: Record<string, string>): Pro
 	throttleQueue = run.catch(() => {});
 	await run;
 }
+
 
 function requestTimeoutMs(env?: Record<string, string>): number {
 	const raw = (env?.XHX_TIMEOUT_MS ?? process.env.XHX_TIMEOUT_MS)?.trim();
@@ -745,8 +758,7 @@ interface AttemptContext {
 	timeoutMs: number;
 	streamUrl: string;
 	plainUrl: string;
-	extraHeaders: Record<string, string | null>;
-	fetchImpl: typeof globalThis.fetch;
+	fetchImpl: FetchLike;
 }
 
 /** Run one request and return the response, after the shared pre-flight work. */
@@ -757,11 +769,7 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
 	await throttle(ctx.options?.signal, ctx.options?.env);
 	// Another turn may have received an account refusal while this request waited.
 	assertAccountNotParked(ctx.apiKey);
-	const headers = chatHeaders({
-		apiKey: ctx.apiKey,
-		headers: ctx.extraHeaders,
-		env: ctx.options?.env,
-	});
+	const headers = chatHeaders({ apiKey: ctx.apiKey });
 	const response = await ctx.fetchImpl(url, {
 		method: "POST",
 		headers,
@@ -999,8 +1007,7 @@ export function streamXhx(
 				timeoutMs,
 				streamUrl: `${llmBase(resolveOrigin(options?.env))}/chat/completions`,
 				plainUrl: `${llmBaseV1(resolveOrigin(options?.env))}/chat/completions`,
-				extraHeaders: { ...model.headers, ...options?.headers },
-				fetchImpl: options?.fetch ?? globalThis.fetch,
+				fetchImpl: options?.fetch ?? officialFetch,
 			};
 
 			let budget = outputBudget(model, options);

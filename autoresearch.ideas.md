@@ -2,12 +2,6 @@
 
 Deferred, not yet tried. Prune when tried or stale.
 
-- **`Accept-Encoding`.** undici sends `gzip, deflate`. The 1.3.2 client's own
-  transport is the AI SDK over `fetch`, so it inherits the same default; nothing
-  to change unless a capture shows otherwise.
-- **Expired holds.** In a long-running process, measure whether entries for accounts that
-  never return keep other accounts off the empty-map fast path. If material, prune expired
-  entries on the next refusal rather than scanning the map on every healthy turn.
 - **Per-event `JSON.parse`** dominates long answers (0.67 µs of 1.95 µs/frame).
   A hand-rolled scanner for the three fields we read would be faster but is a
   large correctness surface for a cost that only shows at 800+ chunks.
@@ -22,7 +16,15 @@ Deferred, not yet tried. Prune when tried or stale.
   `default_models.chat = raccoon-090dd3` — the app's "auto" routing. Exposing one as an
   `auto` model would match what the official client defaults to, but nothing documents
   how the router picks, and a wrong pick is invisible to the user.
-- **`X-Client-Page` on the chat path.** The main-process builder
-  (`build/electron/main/api/requestHeaders.js`) defaults it to `background`, but its only
-  caller is `safetyReview.js`; whether the chat call attaches it at all is still unproven.
-  `docs/fingerprint.json` marks it `inferred` and the verifier asserts it is absent.
+- **The chat body is the agent's, not the app's.** `startHostedModelRelay` forwards the
+  ACP runtime's body verbatim, so the official body shape is whatever `box-agent-acp`
+  emits — system prompt, tool schema, sampling fields included. The extension builds its
+  own body. A body-level divergence has not been observed, and capturing the agent's
+  body would mean running the runtime; worth doing only if a request is ever rejected
+  for a reason the headers do not explain.
+- **`X-Org-Code` on the chat path.** The official chat request never carries it, so the
+  extension does not either. If an office account ever needs it for billing, that is a
+  deliberate divergence to weigh against the fingerprint, not a bug to fix quietly.
+- **`client_device_id_source`.** The bundle sends `unknown` and so does the extension.
+  Whether the gateway distinguishes `unknown` from `generated` is unmeasured; changing
+  it would be a coin flip.

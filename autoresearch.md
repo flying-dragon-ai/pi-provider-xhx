@@ -139,3 +139,20 @@ also sets the hold before reader cancellation. The hold is process-local.
 The unchanged 1,500-turn in-memory benchmark measured `turn_ms` minima of 0.107 ms and
 0.102 ms respectively, with zero failures in both runs. The difference is within noise.
 Both builds passed the repository checks.
+
+### 2026-12-17: Desktop 1.3.3 fingerprint
+
+The disguise was rebuilt against the 1.3.3 installer rather than the 1.3.2 capture. The chat path now
+uses `node:https` with the two headers `startHostedModelRelay` sends, the catalog and device paths
+were cut back to what the bundle's own request builders send, and `verify-fingerprint.mjs` became a
+full-shape check over all three requests.
+
+This is a correctness change, not a speedup. The benchmark injects its own `fetch`, so it never
+touches `officialFetch`, and `XHX_MIN_INTERVAL_MS=0` disables the jitter:
+
+| Run | `turn_ms` | Failures |
+| --- | ---: | ---: |
+| before (HEAD `f0a37fc`) | 0.102–0.107 ms | 0 |
+| after | 0.103 ms | 0 |
+
+Within the noise floor. `tsc --noEmit`, the full vitest suite and the fingerprint check all pass.

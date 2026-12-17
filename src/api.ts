@@ -8,7 +8,6 @@
  */
 
 import { authBase, pointsBase, resolveOrigin } from "./constants.ts";
-import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
 import { assertAccountNotParked, throwIfRiskBlock } from "./restrictions.ts";
 
@@ -53,7 +52,7 @@ async function request(url: string, accessToken: string, headers: Record<string,
 	assertAccountNotParked(accessToken);
 	const response = await fetchOrThrow(url, {
 		method: "GET",
-		headers: withIdentity({ Accept: "application/json", Authorization: `Bearer ${accessToken}`, ...headers }),
+		headers: { Authorization: `Bearer ${accessToken}`, ...headers },
 	});
 	const raw = await response.text();
 	let parsed: unknown;

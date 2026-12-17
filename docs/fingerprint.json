@@ -1,24 +1,38 @@
 {
-  "client": "小浣熊 desktop 1.3.2",
-  "derivedFrom": "resources/app.asar inside 商汤小浣熊-1.3.2-x64.exe",
+  "client": "小浣熊 desktop 1.3.3",
+  "derivedFrom": "resources/app.asar inside 商汤小浣熊-1.3.3-x64.exe (400,408,712 bytes, last-modified 2026-12-15)",
   "provenance": {
-    "bundle": "read out of the 1.3.2 app.asar — the client's own code",
-    "capture": "observed on a real 1.3.2 request (rsfree/xhx2api, 2026-12-15)",
+    "bundle": "read out of the 1.3.3 app.asar — the client's own code",
+    "capture": "observed on a real request",
     "inferred": "reasoned from the bundle but not directly observed"
   },
   "chat": {
+    "source": "dist/electron/main.cjs — startHostedModelRelay (src/main/preview/hostedModelRelay.ts)",
+    "transport": "node:https.request, agent: new https.Agent({ keepAlive: false })",
     "headers": {
       "content-type": { "value": "application/json", "source": "bundle" },
-      "accept": { "value": "application/json", "source": "bundle" },
-      "user-agent": { "pattern": "raccoon-work/1\\.3\\.2 .*Electron/41\\.0\\.1", "source": "capture" },
-      "authorization": { "pattern": "^Bearer .+", "source": "bundle" },
-      "x-client-name": { "value": "raccoon-work", "source": "bundle" },
-      "x-client-platform": { "value": "desktop-windows", "source": "bundle" },
-      "x-client-version": { "value": "1.3.2", "source": "bundle" },
-      "x-client-os-version": { "pattern": "^10\\.0\\.\\d+$", "source": "inferred" },
-      "x-client-channel": { "value": "official", "source": "capture" }
+      "authorization": { "pattern": "^Bearer .+", "source": "bundle" }
+    },
+    "transportHeaders": {
+      "host": { "source": "inferred", "note": "added by node:https" },
+      "connection": { "value": "close", "source": "bundle" },
+      "content-length": { "source": "inferred", "note": "added by node:https" }
     },
     "forbiddenHeaders": {
+      "user-agent": "bundle",
+      "accept": "bundle",
+      "accept-encoding": "bundle",
+      "accept-language": "bundle",
+      "sec-fetch-mode": "bundle",
+      "x-client-name": "bundle",
+      "x-client-platform": "bundle",
+      "x-client-version": "bundle",
+      "x-client-os-version": "bundle",
+      "x-client-channel": "bundle",
+      "x-client-page": "bundle",
+      "x-client-device-id": "bundle",
+      "x-request-id": "bundle",
+      "x-org-code": "bundle",
       "x-raccoon-session-id": "bundle",
       "x-raccoon-turn-id": "bundle",
       "x-raccoon-title": "bundle",
@@ -31,27 +45,84 @@
       "x-stainless-runtime-version": "bundle",
       "x-stainless-async": "bundle",
       "x-stainless-retry-count": "bundle",
-      "x-stainless-read-timeout": "bundle",
-      "x-request-id": "inferred",
-      "x-client-device-id": "inferred",
-      "x-client-page": "inferred"
+      "x-stainless-read-timeout": "bundle"
     },
     "body": {
       "required": ["model", "messages", "stream", "max_tokens"],
       "forbidden": ["verbose", "raccoon_thinking"]
     }
   },
-  "controlPlane": {
+  "catalog": {
+    "source": "build/electron/main/client/models/hostedModels.js — createHostedModels.request",
+    "transport": "fetch (undici)",
     "headers": {
-      "user-agent": { "pattern": "raccoon-work/1\\.3\\.2 .*Electron/41\\.0\\.1", "source": "capture" },
-      "x-client-name": { "value": "raccoon-work", "source": "bundle" },
-      "x-client-platform": { "value": "desktop-windows", "source": "bundle" },
-      "x-client-version": { "value": "1.3.2", "source": "bundle" },
-      "x-client-channel": { "value": "official", "source": "capture" }
+      "authorization": { "pattern": "^Bearer .+", "source": "bundle" },
+      "x-org-code": { "pattern": "^[\\x21-\\x7e]{1,100}$", "source": "bundle", "optional": true }
+    },
+    "transportHeaders": {
+      "host": { "source": "inferred", "note": "added by undici" },
+      "connection": { "source": "inferred", "note": "added by undici" },
+      "accept": { "value": "*/*", "source": "inferred", "note": "undici default" },
+      "accept-language": { "value": "*", "source": "inferred", "note": "undici default" },
+      "sec-fetch-mode": { "value": "cors", "source": "inferred", "note": "undici default" },
+      "user-agent": { "value": "node", "source": "inferred", "note": "undici default" },
+      "accept-encoding": { "value": "gzip, deflate", "source": "inferred", "note": "undici default" }
     },
     "forbiddenHeaders": {
+      "x-client-name": "bundle",
+      "x-client-platform": "bundle",
+      "x-client-version": "bundle",
+      "x-client-os-version": "bundle",
+      "x-client-channel": "bundle",
+      "x-client-page": "bundle",
+      "x-client-device-id": "bundle",
+      "x-request-id": "bundle",
       "x-stainless-lang": "bundle",
       "x-raccoon-session-id": "bundle"
+    }
+  },
+  "device": {
+    "source": "build/electron/main/remote/connectors/mobile/device/desktopTrustedDeviceApi.js — DesktopTrustedDeviceApi.request",
+    "transport": "fetch (undici)",
+    "headers": {
+      "authorization": { "pattern": "^Bearer .+", "source": "bundle" },
+      "content-type": { "value": "application/json", "source": "bundle" },
+      "x-client-platform": { "value": "desktop-windows", "source": "bundle" },
+      "x-client-device-id": { "pattern": "^[0-9a-fA-F-]{36}$", "source": "bundle" },
+      "x-client-version": { "value": "1.3.3", "source": "bundle" },
+      "x-request-id": { "pattern": "^[0-9a-fA-F-]{36}$", "source": "bundle" }
+    },
+    "transportHeaders": {
+      "host": { "source": "inferred", "note": "added by undici" },
+      "connection": { "source": "inferred", "note": "added by undici" },
+      "content-length": { "source": "inferred", "note": "added by undici" },
+      "accept": { "value": "*/*", "source": "inferred", "note": "undici default" },
+      "accept-language": { "value": "*", "source": "inferred", "note": "undici default" },
+      "sec-fetch-mode": { "value": "cors", "source": "inferred", "note": "undici default" },
+      "user-agent": { "value": "node", "source": "inferred", "note": "undici default" },
+      "accept-encoding": { "value": "gzip, deflate", "source": "inferred", "note": "undici default" }
+    },
+    "forbiddenHeaders": {
+      "x-client-name": "bundle",
+      "x-client-os-version": "bundle",
+      "x-client-channel": "bundle",
+      "x-client-page": "bundle",
+      "x-stainless-lang": "bundle",
+      "x-raccoon-session-id": "bundle"
+    },
+    "body": {
+      "required": [
+        "client_device_id_source",
+        "client_device_id",
+        "client_platform",
+        "client_version",
+        "device_name",
+        "os",
+        "os_version",
+        "application",
+        "push_permission"
+      ],
+      "forbidden": []
     }
   }
 }

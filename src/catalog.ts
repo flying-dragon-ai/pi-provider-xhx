@@ -12,9 +12,8 @@
 
 import type { ThinkingLevelMap } from "@earendil-works/pi-ai";
 import type { ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, llmBase } from "./constants.ts";
+import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, llmBase, orgCode } from "./constants.ts";
 import { XHX_COMPAT } from "./compat.ts";
-import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
 import { assertAccountNotParked, throwIfRiskBlock } from "./restrictions.ts";
 
@@ -129,6 +128,18 @@ export function parseCatalog(payload: unknown): CatalogEntry[] {
 	return entries;
 }
 
+/**
+ * Headers `hostedModels.request` puts on the catalog call: the bearer token and,
+ * for an office account, `X-Org-Code`. No user agent, no `Accept`, no
+ * `x-client-*` — the official client sends none of those here.
+ */
+function catalogHeaders(accessToken: string): Record<string, string> {
+	const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
+	const org = orgCode();
+	if (org !== undefined) headers["X-Org-Code"] = org;
+	return headers;
+}
+
 /** Fetch the catalog with a bearer token. Throws on transport or upstream errors. */
 export async function fetchCatalog(accessToken: string, signal?: AbortSignal): Promise<CatalogEntry[]> {
 	assertAccountNotParked(accessToken);
@@ -136,7 +147,7 @@ export async function fetchCatalog(accessToken: string, signal?: AbortSignal): P
 	try {
 		response = await fetch(`${llmBase()}/model_catalog`, {
 			method: "GET",
-			headers: withIdentity({ Accept: "application/json", Authorization: `Bearer ${accessToken}` }),
+			headers: catalogHeaders(accessToken),
 			...(signal ? { signal } : {}),
 		});
 	} catch (error) {

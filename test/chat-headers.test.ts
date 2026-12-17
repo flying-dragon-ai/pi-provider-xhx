@@ -6,93 +6,49 @@ import { resetRestrictions, resetStreamingVerdict, streamXhx } from "../src/stre
 import { makeJwt, startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
 
 const TOKEN = makeJwt({ sub: "user-1", exp: 4_102_444_800 });
-const ENV = { RACCOON_CLIENT_OS_VERSION: "10.0.22631" };
 
-const OFFICIAL_KEYS = [
-	"content-type",
-	"accept",
+/** The 1.3.3 relay sends these two headers and nothing else. */
+const OFFICIAL_KEYS = ["content-type", "authorization"];
+
+/** Headers the official client cannot produce on a chat request. */
+const ABSENT_ON_CHAT = [
 	"user-agent",
-	"authorization",
+	"accept",
+	"accept-encoding",
+	"accept-language",
+	"sec-fetch-mode",
 	"x-client-name",
 	"x-client-platform",
 	"x-client-version",
 	"x-client-os-version",
 	"x-client-channel",
+	"x-client-page",
+	"x-client-device-id",
+	"x-request-id",
+	"x-org-code",
+	"x-stainless-lang",
+	"x-raccoon-session-id",
 ];
 
 describe("official desktop chat headers", () => {
-	it("sends the 1.3.2 desktop identity and nothing the client cannot produce", () => {
-		const headers = chatHeaders({ apiKey: TOKEN, env: ENV });
+	it("sends the two headers the 1.3.3 relay sends", () => {
+		const headers = chatHeaders({ apiKey: TOKEN });
 		expect(Object.keys(headers).map((key) => key.toLowerCase())).toEqual(OFFICIAL_KEYS);
-		expect(headers).toMatchObject({
-			"Content-Type": "application/json",
-			Accept: "application/json",
-			"User-Agent":
-				"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) raccoon-work/1.3.2 Chrome/146.7680.72 Electron/41.0.1 Safari/537.36",
-			Authorization: `Bearer ${TOKEN}`,
-			"x-client-name": "raccoon-work",
-			"x-client-platform": "desktop-windows",
-			"x-client-version": "1.3.2",
-			"x-client-os-version": "10.0.22631",
-			"x-client-channel": "official",
+		expect(headers).toEqual({
+			"content-type": "application/json",
+			authorization: `Bearer ${TOKEN}`,
 		});
 	});
 
-	it("carries none of the retired 1.1.9 Python-agent headers", () => {
-		const headers = chatHeaders({ apiKey: TOKEN, env: ENV });
-		const keys = Object.keys(headers).map((key) => key.toLowerCase());
-		for (const retired of [
-			"x-stainless-lang",
-			"x-stainless-package-version",
-			"x-stainless-os",
-			"x-stainless-arch",
-			"x-stainless-runtime",
-			"x-stainless-runtime-version",
-			"x-stainless-async",
-			"x-stainless-retry-count",
-			"x-stainless-read-timeout",
-			"x-raccoon-session-id",
-			"x-raccoon-turn-id",
-			"x-raccoon-title",
-			"x-raccoon-call-kind",
-		]) {
+	it("strips a bearer prefix the caller already added", () => {
+		expect(chatHeaders({ apiKey: `Bearer ${TOKEN}` }).authorization).toBe(`Bearer ${TOKEN}`);
+	});
+
+	it("carries none of the retired 1.1.9 or 1.3.2 identity headers", () => {
+		const keys = Object.keys(chatHeaders({ apiKey: TOKEN })).map((key) => key.toLowerCase());
+		for (const retired of ABSENT_ON_CHAT) {
 			expect(keys).not.toContain(retired);
 		}
-		expect(headers["User-Agent"]).not.toContain("AsyncOpenAI");
-	});
-
-	it("filters relay/device/helper headers and cannot be half-overridden", () => {
-		const headers = chatHeaders({
-			apiKey: TOKEN,
-			headers: {
-				"X-Request-Id": "relay_js_1",
-				"X-Client-Device-ID": "not-on-this-chain",
-				"X-Client-Page": "chat",
-				"X-Stainless-Raw-Response": "true",
-				"User-Agent": "third-party-client",
-				"x-client-version": "v1.1.0",
-				"x-custom": "kept",
-			},
-			env: ENV,
-		});
-		expect(headers["X-Request-Id"]).toBeUndefined();
-		expect(headers["x-client-device-id"]).toBeUndefined();
-		expect(headers["X-Client-Page"]).toBeUndefined();
-		expect(headers["X-Stainless-Raw-Response"]).toBeUndefined();
-		expect(headers["User-Agent"]).toContain("raccoon-work/1.3.2");
-		expect(headers["x-client-version"]).toBe("1.3.2");
-		expect(headers["x-custom"]).toBe("kept");
-	});
-
-	it("omits empty, personal and invalid organization codes", () => {
-		for (const code of ["", "personal", "not\nascii", "x".repeat(257)]) {
-			const headers = chatHeaders({ apiKey: TOKEN, env: { XHX_ORG_CODE: code, ...ENV } });
-			expect(headers["X-Org-Code"]).toBeUndefined();
-		}
-		const headers = chatHeaders({ apiKey: TOKEN, env: { XHX_ORG_CODE: "org-123", ...ENV } });
-		expect(headers["X-Org-Code"]).toBe("org-123");
-		const keys = Object.keys(headers).map((key) => key.toLowerCase());
-		expect(keys.indexOf("x-org-code")).toBe(keys.indexOf("x-client-channel") + 1);
 	});
 });
 
@@ -135,7 +91,7 @@ describe("200109 reproduction against a strict upstream", () => {
 		throw new Error("stream ended without a result");
 	}
 
-	it("rejects the retired Python-agent fingerprint and accepts the desktop identity", async () => {
+	it("rejects any fingerprint the 1.3.3 client cannot produce and accepts the relay shape", async () => {
 		const token = mock.validAccessToken();
 		const legacy = await fetch(`${mock.origin}/api/web/llm/v2/chat/completions`, {
 			method: "POST",
@@ -145,10 +101,9 @@ describe("200109 reproduction against a strict upstream", () => {
 				Authorization: `Bearer ${token}`,
 				"User-Agent": "AsyncOpenAI/Python 2.8.0",
 				"X-Stainless-Lang": "python",
-				"X-Stainless-Package-Version": "2.8.0",
-				"x-client-name": "@raccoon/office-desktop",
+				"x-client-name": "raccoon-work",
 				"x-client-platform": "desktop-windows",
-				"x-client-version": "v1.1.9",
+				"x-client-version": "1.3.2",
 				"x-client-channel": "official",
 			},
 			body: JSON.stringify({ model: "sn-glm-5-3-flash", messages: [{ role: "user", content: "hello" }], stream: true }),
@@ -159,17 +114,16 @@ describe("200109 reproduction against a strict upstream", () => {
 		const context = normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: Date.now() }] });
 		const result = await collect(streamXhx(model(), context, { apiKey: token }));
 		expect(result.stopReason).toBe("stop");
+
 		const fixed = mock.requests.filter((request) => request.path.endsWith("/chat/completions"))[1];
-		expect(fixed?.headers["user-agent"]).toContain("raccoon-work/1.3.2");
-		expect(fixed?.headers["x-client-name"]).toBe("raccoon-work");
-		expect(fixed?.headers["x-client-version"]).toBe("1.3.2");
-		expect(fixed?.headers["x-client-device-id"]).toBeUndefined();
-		expect(fixed?.headers["x-stainless-lang"]).toBeUndefined();
-		expect(fixed?.headers["x-raccoon-session-id"]).toBeUndefined();
-		expect(fixed?.headers["x-client-os-version"]).toMatch(/^10\.0\.\d+$/);
+		expect(fixed?.headers["content-type"]).toBe("application/json");
+		expect(fixed?.headers["authorization"]).toBe(`Bearer ${token}`);
+		for (const absent of ABSENT_ON_CHAT) {
+			expect(fixed?.headers[absent]).toBeUndefined();
+		}
 	});
 
-	it("carries the same identity on the v1 fallback", async () => {
+	it("carries the same shape on the v1 fallback", async () => {
 		await mock.close();
 		mock = await startMockUpstream({ enforceOfficialChatIdentity: true, streamBroken: true });
 		process.env.XHX_ORIGIN = mock.origin;
@@ -183,9 +137,10 @@ describe("200109 reproduction against a strict upstream", () => {
 		expect(calls[0]?.path).toContain("/llm/v2/");
 		expect(calls[1]?.path).toContain("/llm/v1/");
 		for (const call of calls) {
-			expect(call.headers["user-agent"]).toContain("raccoon-work/1.3.2");
-			expect(call.headers["x-client-name"]).toBe("raccoon-work");
-			expect(call.headers["x-client-version"]).toBe("1.3.2");
+			expect(call.headers["content-type"]).toBe("application/json");
+			for (const absent of ABSENT_ON_CHAT) {
+				expect(call.headers[absent]).toBeUndefined();
+			}
 		}
 	});
 });

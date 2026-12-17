@@ -19,7 +19,7 @@ Two kinds of entry appear below, and they are not interchangeable:
 | `misakano7545/xiaohuanxiong2api-panel` | Fork of the above with an admin panel | Panel-side account handling; lags the main line | 2026-11-01 (`0a13c1a`) |
 | `aimod-cc/Agent2API` | Desktop app that wraps coding agents against several providers | Tracks client versions and model aliases; its `model_rules/seeds.rs` still aliases the retired `sn-deepseek-v4-1-flash` | 2026-12-16 (`f79d050`, v3.7.1 — UI only) |
 | `Coding2API` | Named in the operator's list, not resolvable at `aimod-cc/Coding2API` or `Coding2API/Coding2API` | The 200109 recovery window in `src/stream.ts` cites it (2026-12-07) | — |
-| The official installer | `https://sta-volc.xiaohuanxiong.com/office-agent/win/商汤小浣熊-<version>-x64.exe` (357 MB, NSIS) | The only source that settles what the client actually sends. `7za x` the installer, then read `resources/app.asar` | 1.3.2, 2026-12-16 |
+| The official installer | `https://sta-volc.xiaohuanxiong.com/office-agent/win/商汤小浣熊-<version>-x64.exe` (400,408,712 bytes, NSIS) | The only source that settles what the client actually sends. `7za x` the installer, then read `resources/app.asar` | 1.3.3, 2026-12-17 |
 
 GitHub's REST API is rate-limited to 60 requests/hour unauthenticated and this host shares
 an egress IP, so `api.github.com` answers 403 most of the time. `git ls-remote` and
@@ -60,6 +60,25 @@ an egress IP, so `api.github.com` answers 403 most of the time. `git ls-remote` 
 | The chat path does not use that builder | `clientRequestHeaders()` is called only from `security/safetyReview.js`; `getClientRequestInfo()` only from `client/bootstrap/registerClientInfo.js` |
 | The Python runtime cannot make the call | `box-agent-runtime/bin/_internal` ships no `openai`, `httpx`, `requests`, or `aiohttp` — only `mcp`, `jupyter_client`, `tiktoken`, `websockets` |
 
+### Measured here (2026-12-17, desktop 1.3.3)
+
+The 1.3.3 installer is 400,408,712 bytes (last-modified 2026-12-15). `7za x` it, then read
+`resources/app.asar` — 26,366 files, 354 MB.
+
+| Fact | Evidence |
+| --- | --- |
+| The chat request is built by `startHostedModelRelay`, not by an SDK | `dist/electron/main.cjs` (`src/main/preview/hostedModelRelay.ts`): `https.request(UPSTREAM, { method: "POST", agent: new https.Agent({ keepAlive: false }), headers: { "content-type": "application/json", authorization: \`Bearer ${token}\` } })` |
+| An official chat request carries two headers | same call; Node adds `Host`, `Connection: close`, `Content-Length`. Replayed against a local recorder, the head is exactly those five lines |
+| `x-client-os-version` does not exist in 1.3.3 | `rg -a -F "x-client-os-version" app.asar` → 0 hits |
+| `x-client-channel` does not exist in 1.3.3 | `rg -a -F "x-client-channel" app.asar` → 0 hits |
+| `raccoon-work` is still the `clientName` | `package.json` in `app.asar`: `"name": "@raccoon/office-desktop"`, `"clientName": "raccoon-work"`, `"version": "1.3.3"` |
+| The catalog request carries `Authorization` and optional `X-Org-Code` | `build/electron/main/client/models/hostedModels.js` — `createHostedModels.request` |
+| The device request carries six headers | `build/electron/main/remote/connectors/mobile/device/desktopTrustedDeviceApi.js` — `DesktopTrustedDeviceApi.request` |
+| The heartbeat has no body | same file: `this.request('/devices_current_heartbeat', request)` with `init = {}` |
+| `device_name` is the sanitized host name | `buildDesktopDeviceMetadata` → `sanitizeDeviceName(hostname)`: control characters to space, whitespace collapsed, trimmed, 120 characters, fallback `Desktop` |
+| `os_version` is `os.release()` | same function: `osVersion: input.osRelease` |
+| The two-header chat shape is accepted | live replay, 2026-12-17: HTTP 200 with a real SSE stream on `sn-glm-5-4` |
+
 ### Reported by `rsfree/xhx2api` (not re-verified here)
 
 | Fact | Consequence for this extension |
@@ -94,6 +113,13 @@ Node's `fetch` does not read `HTTPS_PROXY` on its own.
 
 ## Change log of this file
 
+- **2026-12-17** — pulled the 1.3.3 installer and read `app.asar`. The chat path is
+  `startHostedModelRelay`, which sends `content-type` and `authorization` and nothing else; the
+  1.3.2 desktop identity (`raccoon-work`, `x-client-channel`, `x-client-os-version`) is not in the
+  1.3.3 bundle at all. The extension's chat path moved to `node:https` with those two headers, the
+  catalog and device paths were cut back to what `hostedModels.request` and
+  `DesktopTrustedDeviceApi.request` actually send, and `verify-fingerprint.mjs` became a full-shape
+  check over all three requests. Live replay: HTTP 200.
 - **2026-12-16 (later)** — pulled the 1.3.2 installer and read `app.asar`; added `docs/fingerprint.json` and `scripts/verify-fingerprint.mjs` as the one-to-one check. Chat identity switched from the 1.1.9 Python agent to the desktop identity, `verbose` dropped, the constant title dropped, thinking rule aligned with the bundle.
 - **2026-12-16** — first version. Catalog refreshed (4 added, 2 dropped, 2 re-limited),
   thinking field corrected to `raccoon_thinking_level`, client version bumped to `v1.3.2`,
