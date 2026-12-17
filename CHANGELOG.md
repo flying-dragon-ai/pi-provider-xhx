@@ -1,6 +1,13 @@
 # Changelog
 
 
+## [Unreleased]
+
+- Stop chat on structured account refusals (`200108` or `200109`), including those in an
+  error event stream. Do not retry the request on another route.
+- Share the local `200109` hold across chat, model refresh, device operations, account commands
+  and token refresh. The deadline is local to this process and does not predict account recovery.
+
 ## [1.3.1] - 2026-12-17
 
 - A model refresh no longer depends on the SDK handing over a credential. A provider that

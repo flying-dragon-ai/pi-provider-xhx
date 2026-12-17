@@ -1,8 +1,11 @@
 import { rmSync, writeFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssistantMessage, Model } from "@earendil-works/pi-ai/compat";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
-import { resetDeviceStore } from "../src/device.ts";
+import { fetchBalance, claimDailyGrant, fetchDailyGrantState, fetchEntitlement } from "../src/api.ts";
+import { refreshXhx } from "../src/auth.ts";
+import { fetchCatalog } from "../src/catalog.ts";
+import { bindDevice, heartbeatDevice, resetDeviceStore } from "../src/device.ts";
 import { resetRestrictions, resetStreamingVerdict, streamXhx, toOpenAIMessages } from "../src/stream.ts";
 import { makeJwt, startMockUpstream, type MockUpstream } from "./mock-upstream.ts";
 
@@ -20,6 +23,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	process.env.XHX_MIN_INTERVAL_MS = "0";
 	delete process.env.XHX_ORIGIN;
 	await mock.close();
@@ -298,6 +302,74 @@ describe("streamXhx", () => {
 		expect(mock.requests.filter((r) => r.path.endsWith("/chat/completions")).length).toBe(afterFirst);
 	});
 
+	it("sends no background, account or refresh requests during a chat hold", async () => {
+		const token = mock.validAccessToken();
+		await bindDevice(token, "7591340");
+		const refused = await collect(streamXhx(model(), userContext, {
+			apiKey: token,
+			fetch: async () => Response.json({ code: 200109 }, { status: 429 }),
+		}));
+		expect(refused.final?.errorMessage).toContain("200109");
+
+		const fetch = vi.spyOn(globalThis, "fetch");
+		const rotated = makeJwt({ user_id: "7591340", exp: 4_000_000_000 });
+		const calls = await Promise.allSettled([
+			fetchCatalog(rotated), fetchBalance(rotated), fetchEntitlement(rotated),
+			claimDailyGrant(rotated), fetchDailyGrantState(rotated), bindDevice(rotated, "7591340"),
+			refreshXhx({ access: rotated, refresh: "fixture", expires: 0 }, new AbortController().signal),
+		]);
+		expect(await heartbeatDevice(rotated, "7591340")).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
+		for (const result of calls) {
+			expect(result).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("本地冷却") } });
+		}
+	});
+
+	it("stops chat when the catalog observes a restriction first, then expires the hold locally", async () => {
+		const token = mock.validAccessToken();
+		const start = Date.now();
+		const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+			Response.json({ status: { code: "200109" } }, { status: 503 }),
+		);
+		await expect(fetchCatalog(token)).rejects.toThrow(/200109/);
+		clock.mockReturnValue(start + 12_600_000 - 1);
+		const parked = await collect(streamXhx(model(), userContext, { apiKey: token }));
+		expect(parked.final?.errorMessage).toContain("本地冷却");
+		expect(fetch).toHaveBeenCalledTimes(1);
+		clock.mockReturnValue(start + 12_600_000);
+		expect(fetch).toHaveBeenCalledTimes(1);
+		await expect(fetchBalance(token)).resolves.toBeDefined();
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([
+		["balance", fetchBalance],
+		["device binding", (token: string) => bindDevice(token, "7591340")],
+		["token refresh", (token: string) => refreshXhx(
+			{ access: token, refresh: "fixture", expires: 0 }, new AbortController().signal,
+		)],
+	] as const)("shares a business-level refusal from %s with the other endpoints", async (_name, request) => {
+		const token = mock.validAccessToken();
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+			Response.json({ code: "200109", message: "restricted" }),
+		);
+		await expect(request(token)).rejects.toThrow(/200109/);
+		await expect(fetchCatalog(token)).rejects.toThrow(/本地冷却/);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not rebind or retry when a heartbeat reports an account restriction", async () => {
+		const token = mock.validAccessToken();
+		await bindDevice(token, "7591340");
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+			Response.json({ error: { code: 200109, message: "device_bind_required" } }, { status: 429 }),
+		);
+		expect(await heartbeatDevice(token, "7591340")).toBe(false);
+		await expect(fetchBalance(token)).rejects.toThrow(/本地冷却/);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	});
+
 	it("describes the local park honestly instead of inventing an HTTP 429", async () => {
 		await mock.close();
 		mock = await startMockUpstream({ chatMode: "restricted" });
@@ -348,6 +420,9 @@ describe("streamXhx", () => {
 	it.each([
 		["HTTP 200 JSON", () => Response.json({ code: 200109, message: "restricted" })],
 		["HTTP 503 JSON", () => Response.json({ error: { code: "200109", message: "restricted" } }, { status: 503 })],
+		["HTTP 503 SSE", () => new Response('data: {"status":{"code":200109}}\n\n', {
+			status: 503, headers: { "content-type": "text/event-stream" },
+		})],
 		["HTTP 503 with a text content type", () => new Response('{"error":{"code":200109}}', { status: 503 })],
 		["SSE error envelope", () => new Response('data: {"error":{"code":200109,"message":"restricted"}}\n\n', {
 			headers: { "content-type": "text/event-stream" },
@@ -371,6 +446,28 @@ describe("streamXhx", () => {
 		const second = await collect(streamXhx(model(), userContext, options));
 		expect(second.final?.errorMessage).toContain("本地冷却");
 		expect(requests).toHaveLength(1);
+	});
+
+	it("records a split HTTP error event before cancelling the still-open response", async () => {
+		const apiKey = mock.validAccessToken();
+		let followup: Promise<unknown> | undefined;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				const encoder = new TextEncoder();
+				controller.enqueue(encoder.encode('event: error\r\ndata: {"error":{"code":"200'));
+				controller.enqueue(encoder.encode('109"}}\r\n\r\n'));
+			},
+			cancel() {
+				followup = fetchBalance(apiKey).catch((error: unknown) => error);
+			},
+		});
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body, {
+			status: 503, headers: { "content-type": "text/event-stream; charset=utf-8" },
+		}));
+		const { final } = await collect(streamXhx(model(), userContext, { apiKey }));
+		expect(final?.errorMessage).toContain("200109");
+		expect(await followup).toMatchObject({ message: expect.stringContaining("本地冷却") });
+		expect(fetch).toHaveBeenCalledTimes(1);
 	});
 
 	it("cancels a refused event stream without changing the streaming verdict for other accounts", async () => {

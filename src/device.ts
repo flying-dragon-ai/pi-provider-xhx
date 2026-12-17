@@ -32,6 +32,7 @@ import {
 	authBase,
 } from "./constants.ts";
 import { describeError } from "./errors.ts";
+import { assertAccountNotParked, parseErrorEnvelope, RiskBlockError, throwIfRiskBlock } from "./restrictions.ts";
 
 /** Headers the official client sends on every request. */
 function identityHeaders(overrides: Record<string, string> = {}): Record<string, string> {
@@ -153,28 +154,30 @@ export interface BindResult {
 
 /** Read the server-assigned device id from `user_info` (used when bind answers "already bound"). */
 async function fetchUserDeviceId(token: string): Promise<string> {
+	assertAccountNotParked(token);
 	try {
 		const response = await fetch(`${authBase()}/user_info`, {
 			headers: { ...identityHeaders(), Accept: "application/json", Authorization: `Bearer ${token}` },
 		});
+		const payload = parseErrorEnvelope(await response.text());
+		throwIfRiskBlock(token, payload, response.status);
 		if (!response.ok) return "";
-		const payload: unknown = await response.json();
-		const data =
-			payload && typeof payload === "object" && !Array.isArray(payload)
-				? ((payload as Record<string, unknown>).data as Record<string, unknown> | undefined)
-				: undefined;
+		const data = payload?.data as Record<string, unknown> | undefined;
 		const trusted =
 			data && typeof data.trusted_device === "object" && data.trusted_device !== null
 				? (data.trusted_device as Record<string, unknown>)
 				: undefined;
 		const id = trusted?.device_id;
 		return typeof id === "string" ? id.trim() : "";
-	} catch {
+	} catch (error) {
+		if (error instanceof RiskBlockError) throw error;
 		return "";
 	}
 }
+
 /** `POST {auth_base}/devices_current_bind` — idempotent. */
 export async function bindDevice(token: string, userId: string): Promise<BindResult> {
+	assertAccountNotParked(token);
 	const clientDeviceId = clientDeviceIdFor(userId);
 	const body = {
 		client_device_id_source: "unknown",
@@ -209,13 +212,8 @@ export async function bindDevice(token: string, userId: string): Promise<BindRes
 	}
 
 	const raw = await response.text();
-	let payload: Record<string, unknown> = {};
-	try {
-		const parsed: unknown = JSON.parse(raw);
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed as Record<string, unknown>;
-	} catch {
-		// fall through with an empty payload; the status decides below
-	}
+	const payload = parseErrorEnvelope(raw) ?? {};
+	throwIfRiskBlock(token, payload, response.status);
 
 	const data = payload.data && typeof payload.data === "object" ? (payload.data as Record<string, unknown>) : {};
 	const deviceId = typeof data.device_id === "string" ? data.device_id.trim() : "";
@@ -261,8 +259,9 @@ export async function heartbeatDevice(token: string, userId: string): Promise<bo
 	const record = loadStore()[userId];
 	if (!record?.clientDeviceId) return false;
 	try {
-		const send = () =>
-			fetch(`${authBase()}${DEVICE_HEARTBEAT_PATH}`, {
+		const send = async () => {
+			assertAccountNotParked(token);
+			const response = await fetch(`${authBase()}${DEVICE_HEARTBEAT_PATH}`, {
 				method: "POST",
 				headers: {
 					...identityHeaders({
@@ -275,14 +274,17 @@ export async function heartbeatDevice(token: string, userId: string): Promise<bo
 				},
 				body: "{}",
 			});
+			const text = await response.text();
+			throwIfRiskBlock(token, parseErrorEnvelope(text), response.status);
+			return { ok: response.ok, text };
+		};
 
-		const response = await send();
-		if (response.ok) return true;
+		const { ok, text } = await send();
+		if (ok) return true;
 
 		// `device_bind_required` means the session lost its binding (a different
 		// client_device_id was used at some point). Re-binding with the stored id
 		// restores it; the id itself must never change.
-		const text = await response.text();
 		if (!text.includes("device_bind_required")) return false;
 		await bindDevice(token, userId);
 		const retry = await send();

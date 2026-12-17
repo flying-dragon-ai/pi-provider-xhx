@@ -36,6 +36,7 @@ import {
 import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
 import { jwtExpiry, jwtUserId } from "./jwt.ts";
+import { assertAccountNotParked, throwIfRiskBlock } from "./restrictions.ts";
 
 const MAX_CODE_LENGTH = 8192;
 
@@ -338,6 +339,7 @@ export async function loginXhx(callbacks: OAuthLoginCallbacks): Promise<OAuthCre
 /** Exchange a refresh token for a new access token. */
 export async function refreshXhx(credentials: OAuthCredentials, signal: AbortSignal): Promise<OAuthCredentials> {
 	const previous = credentials as XhxCredentials;
+	assertAccountNotParked(previous.access);
 	let response: Response;
 	try {
 		response = await fetch(`${authBase()}/refresh`, {
@@ -350,6 +352,7 @@ export async function refreshXhx(credentials: OAuthCredentials, signal: AbortSig
 		throw new Error(`刷新 token 失败：${describeError(error)}`);
 	}
 	const { status, body, raw } = await readEnvelope(response);
+	throwIfRiskBlock(previous.access, body, status);
 
 	if (status < 200 || status >= 300) {
 		throw new Error(`刷新 token 失败：HTTP ${status} ${upstreamMessage(body, raw)}`);

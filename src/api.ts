@@ -10,6 +10,7 @@
 import { authBase, pointsBase, resolveOrigin } from "./constants.ts";
 import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
+import { assertAccountNotParked, throwIfRiskBlock } from "./restrictions.ts";
 
 export interface Balance {
 	available?: number;
@@ -49,6 +50,7 @@ async function fetchOrThrow(url: string, init: RequestInit): Promise<Response> {
 }
 
 async function request(url: string, accessToken: string, headers: Record<string, string> = {}): Promise<Envelope> {
+	assertAccountNotParked(accessToken);
 	const response = await fetchOrThrow(url, {
 		method: "GET",
 		headers: withIdentity({ Accept: "application/json", Authorization: `Bearer ${accessToken}`, ...headers }),
@@ -61,6 +63,7 @@ async function request(url: string, accessToken: string, headers: Record<string,
 		if (response.ok) throw new Error(`上游响应不是合法 JSON：${raw.slice(0, 160)}`);
 	}
 	const body = asRecord(parsed) as Envelope;
+	throwIfRiskBlock(accessToken, body, response.status);
 	if (!response.ok) {
 		throw new Error(`HTTP ${response.status} ${body.message ?? body.msg ?? raw.slice(0, 160)}`);
 	}

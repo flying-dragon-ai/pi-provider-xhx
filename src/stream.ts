@@ -6,18 +6,14 @@
  *   1. `/llm/v2/chat/completions` with `stream: true`. Verified against the live
  *      gateway: it answers real SSE frames, so text, thinking and tool calls are
  *      forwarded as they arrive and the first token lands in seconds.
- *   2. `/llm/v1/chat/completions` without streaming. v2 sits behind a risk
- *      control that can answer `429` / `code 200108` and block the account, and
- *      v1's own streaming path is broken upstream (it answers
- *      `invalid upstream stream response` inside an SSE frame). v1 non-streaming
- *      always works, so it is the safety net.
+ *   2. `/llm/v1/chat/completions` without streaming, for protocol and gateway
+ *      failures only. An account refusal ends the turn on either route.
  *
  * The fallback is only taken before any content event is emitted, so a stream
  * that dies mid-answer surfaces as an error instead of silently restarting.
- * A refusal is remembered for a while so later turns skip the failing path.
+ * Only protocol failures disable streaming for later turns.
  */
 
-import { createHash } from "node:crypto";
 import {
 	type Api,
 	type AssistantMessage,
@@ -39,7 +35,15 @@ import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai
 import { llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 import { chatHeaders } from "./chat-headers.ts";
-import { jwtUserId } from "./jwt.ts";
+import {
+	AccountParkedError,
+	assertAccountNotParked,
+	parseErrorEnvelope,
+	RiskBlockError,
+	throwIfRiskBlock,
+} from "./restrictions.ts";
+
+export { resetRestrictions } from "./restrictions.ts";
 
 function envInt(env: Record<string, string> | undefined, key: string): number | undefined {
 	const raw = (env?.[key] ?? process.env[key])?.trim();
@@ -48,13 +52,6 @@ function envInt(env: Record<string, string> | undefined, key: string): number | 
 	return Number.isFinite(parsed) && integer > 0 ? integer : undefined;
 }
 
-/** Like `envInt`, but `0` is meaningful: it turns the feature off. */
-function envMs(env: Record<string, string> | undefined, key: string): number | undefined {
-	const raw = (env?.[key] ?? process.env[key])?.trim();
-	if (raw === undefined || raw === "") return undefined;
-	const parsed = Number(raw);
-	return Number.isFinite(parsed) && parsed >= 0 ? Math.trunc(parsed) : undefined;
-}
 
 function minRequestIntervalMs(env?: Record<string, string>): number {
 	const raw = (env?.XHX_MIN_INTERVAL_MS ?? process.env.XHX_MIN_INTERVAL_MS)?.trim();
@@ -258,7 +255,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function parseCompletion(raw: string): CompletionResponse {
+function parseCompletion(ctx: AttemptContext, raw: string): CompletionResponse {
 	let value: unknown;
 	try {
 		value = JSON.parse(raw);
@@ -266,7 +263,7 @@ function parseCompletion(raw: string): CompletionResponse {
 		throw new Error(`响应不是合法 JSON：${raw.slice(0, 200)}`);
 	}
 	if (!isRecord(value)) throw new Error("上游响应不是 JSON 对象");
-	throwIfRiskBlock(value);
+	throwIfRiskBlock(ctx.apiKey, value, undefined, ctx.options?.env);
 
 	const code = value.code;
 	if ((typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0")) {
@@ -441,103 +438,6 @@ export function resetStreamingVerdict(): void {
 	streamingDisabledUntil = 0;
 }
 
-/**
- * Hold requests locally after a confirmed `200109`. This is an in-process
- * cooldown, not the gateway's recovery time. Token rotation retains the hold
- * because it is keyed by account when the token identifies one.
- */
-const RESTRICTION_TTL_MS = 3.5 * 60 * 60 * 1000;
-const restrictions = new Map<string, number>();
-
-function restrictionKey(apiKey: string): string {
-	const account = jwtUserId(apiKey);
-	if (account !== "") return `account:${account}`;
-	return `token:${createHash("sha256").update(apiKey).digest("hex").slice(0, 16)}`;
-}
-
-function restrictionRemainingMs(apiKey: string, env?: Record<string, string>): number {
-	if (restrictions.size === 0) return 0;
-	const override = envMs(env, "XHX_RESTRICTION_COOLDOWN_MS");
-	if (override === 0) return 0;
-	const key = restrictionKey(apiKey);
-	const until = restrictions.get(key);
-	if (until === undefined) return 0;
-	const remaining = until - Date.now();
-	if (remaining > 0) return remaining;
-	restrictions.delete(key);
-	return 0;
-}
-
-function armRestriction(apiKey: string, env?: Record<string, string>): void {
-	const ttl = envMs(env, "XHX_RESTRICTION_COOLDOWN_MS") ?? RESTRICTION_TTL_MS;
-	if (ttl <= 0) return;
-	restrictions.set(restrictionKey(apiKey), Date.now() + ttl);
-}
-
-/** Test seam: forget every remembered account restriction. */
-export function resetRestrictions(): void {
-	restrictions.clear();
-}
-
-/**
- * The account is parked locally, so no request was sent. This is deliberately
- * its own error type: the message must not claim an HTTP status or an upstream
- * body it never received, and `describeFailure` must not bolt the upstream
- * `200109` explanation onto it a second time.
- */
-class AccountParkedError extends Error {
-	constructor(readonly remainingMs: number) {
-		super(
-			`账号处于本地冷却，本次请求没有发往网关。剩余 ${Math.ceil(remainingMs / 60_000)} 分钟` +
-				`（约 ${new Date(Date.now() + remainingMs).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} 本地冷却结束）。\n\n` +
-				"上一次请求被网关以 200109 拒绝。以上时间仅为本地冷却截止时间，不代表上游已解除限制。" +
-				"请暂停通过本插件发起请求。如官方客户端也受限，请通过「问题反馈」联系支持。",
-		);
-		this.name = "AccountParkedError";
-	}
-}
-
-function assertAccountNotParked(apiKey: string, env?: Record<string, string>): void {
-	const remainingMs = restrictionRemainingMs(apiKey, env);
-	if (remainingMs > 0) throw new AccountParkedError(remainingMs);
-}
-
-/**
- * The gateway refused the account itself. Thrown instead of falling back so a
- * restricted account is not hit a second time on the v1 route in the same turn.
- */
-class RiskBlockError extends Error {
-	constructor(readonly code: 200108 | 200109, message: string) {
-		super(message);
-		this.name = "RiskBlockError";
-	}
-}
-
-function riskBlockCode(code: unknown): RiskBlockError["code"] | undefined {
-	if (code === 200108 || code === "200108") return 200108;
-	if (code === 200109 || code === "200109") return 200109;
-	return undefined;
-}
-
-function throwIfRiskBlock(value: Record<string, unknown> | undefined, httpStatus?: number): void {
-	if (!value) return;
-	const error = isRecord(value.error) ? value.error : undefined;
-	const status = isRecord(value.status) ? value.status : undefined;
-	const code = riskBlockCode(value.code) ?? riskBlockCode(error?.code) ?? riskBlockCode(status?.code);
-	if (code === undefined) return;
-	const detail = value.message ?? value.msg ?? error?.message ?? status?.message ?? "";
-	const prefix = httpStatus === undefined ? "上游错误" : `HTTP ${httpStatus}`;
-	throw new RiskBlockError(code, `${prefix}：code=${code} ${typeof detail === "string" ? detail : ""}`.trim());
-}
-
-function parseErrorEnvelope(raw: string): Record<string, unknown> | undefined {
-	try {
-		const value: unknown = JSON.parse(raw);
-		return isRecord(value) ? value : undefined;
-	} catch {
-		return undefined;
-	}
-}
 
 function looksLikeBrokenStream(text: string, envelope: Record<string, unknown> | undefined): boolean {
 	if (/invalid upstream stream response/i.test(text)) return true;
@@ -546,8 +446,8 @@ function looksLikeBrokenStream(text: string, envelope: Record<string, unknown> |
 	return (typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0");
 }
 
-/** Yield the payload of every `data:` line in an SSE body. */
-async function* ssePayloads(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+/** Nonempty response lines, including event streams returned with a non-2xx status. */
+async function* responseLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
 	const reader = body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
@@ -564,13 +464,13 @@ async function* ssePayloads(body: ReadableStream<Uint8Array>): AsyncGenerator<st
 			while (newline >= 0) {
 				const line = buffer.slice(0, newline).replace(/\r$/, "");
 				buffer = buffer.slice(newline + 1);
-				if (line.startsWith("data:")) yield line.slice(5).trim();
+				if (line) yield line;
 				newline = buffer.indexOf("\n");
 			}
 		}
 		buffer += decoder.decode();
 		const tail = buffer.replace(/\r$/, "");
-		if (tail.startsWith("data:")) yield tail.slice(5).trim();
+		if (tail) yield tail;
 	} finally {
 		if (!reachedEnd) void reader.cancel().catch(() => {});
 		reader.releaseLock();
@@ -771,9 +671,22 @@ function isGatewayFailure(status: number): boolean {
 const GATEWAY_FAILURE_TEXT = /HTTP (?:502|503|504|520|524)\b/;
 
 /** Classify an HTTP failure before considering a route fallback or budget retry. */
-async function handleHttpFailure(response: Response, allowRouteFallback = false): Promise<void> {
-	const raw = await response.text();
-	throwIfRiskBlock(parseErrorEnvelope(raw), response.status);
+async function handleHttpFailure(ctx: AttemptContext, response: Response, allowRouteFallback = false): Promise<void> {
+	// An error stream can stay open after a refusal. Stop as soon as its code arrives.
+	let raw: string;
+	if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
+		const lines: string[] = [];
+		for await (const line of responseLines(response.body)) {
+			if (line.startsWith("data:")) {
+				throwIfRiskBlock(ctx.apiKey, parseErrorEnvelope(line.slice(5)), response.status, ctx.options?.env);
+			}
+			lines.push(line);
+		}
+		raw = lines.join("\n");
+	} else {
+		raw = await response.text();
+	}
+	throwIfRiskBlock(ctx.apiKey, parseErrorEnvelope(raw), response.status, ctx.options?.env);
 	if (allowRouteFallback && isGatewayFailure(response.status)) return;
 	if (response.status === 400) {
 		const range = maxTokensRangeFromError(raw);
@@ -843,7 +756,7 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
 		: body;
 	await throttle(ctx.options?.signal, ctx.options?.env);
 	// Another turn may have received an account refusal while this request waited.
-	assertAccountNotParked(ctx.apiKey, ctx.options?.env);
+	assertAccountNotParked(ctx.apiKey);
 	const headers = chatHeaders({
 		apiKey: ctx.apiKey,
 		headers: ctx.extraHeaders,
@@ -869,14 +782,14 @@ async function runStreaming(
 ): Promise<boolean> {
 	const response = await send(ctx, body, ctx.streamUrl);
 	if (!response.ok) {
-		await handleHttpFailure(response, true);
+		await handleHttpFailure(ctx, response, true);
 		return false;
 	}
 	const contentType = response.headers.get("content-type") ?? "";
 	if (!response.body || !contentType.includes("text/event-stream")) {
 		const raw = await response.text();
 		const envelope = parseErrorEnvelope(raw);
-		throwIfRiskBlock(envelope);
+		throwIfRiskBlock(ctx.apiKey, envelope, undefined, ctx.options?.env);
 		if (looksLikeBrokenStream(raw, envelope)) {
 			disableStreaming();
 			return false;
@@ -899,7 +812,9 @@ async function runStreaming(
 		toolBlocks: new Map(),
 	};
 
-	for await (const payload of ssePayloads(response.body)) {
+	for await (const line of responseLines(response.body)) {
+		if (!line.startsWith("data:")) continue;
+		const payload = line.slice(5).trim();
 		if (payload === "" || payload === "[DONE]") continue;
 		let parsed: unknown;
 		try {
@@ -910,7 +825,7 @@ async function runStreaming(
 		}
 		if (!isRecord(parsed)) continue;
 		if (parsed.code !== undefined || parsed.status !== undefined || parsed.error !== undefined) {
-			throwIfRiskBlock(parsed);
+			throwIfRiskBlock(ctx.apiKey, parsed, undefined, ctx.options?.env);
 			const status = isRecord(parsed.status) ? parsed.status : undefined;
 			const code = parsed.code ?? status?.code;
 			if ((typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0")) {
@@ -980,9 +895,9 @@ async function runNonStreaming(
 	budget: number,
 ): Promise<number | undefined> {
 	const response = await send(ctx, body, ctx.plainUrl);
-	if (!response.ok) await handleHttpFailure(response);
+	if (!response.ok) await handleHttpFailure(ctx, response);
 	const raw = await response.text();
-	const parsed = parseCompletion(raw);
+	const parsed = parseCompletion(ctx, raw);
 	await ctx.options?.onProviderStreamEvent?.(parsed, ctx.model);
 
 	const choice = parsed.choices[0];
@@ -1074,7 +989,7 @@ export function streamXhx(
 		const apiKey = options?.apiKey;
 		try {
 			if (!apiKey) throw new Error("No 小浣熊 access token. Run /login xhx or set XHX_ACCESS_TOKEN.");
-			assertAccountNotParked(apiKey, options?.env);
+			assertAccountNotParked(apiKey);
 
 			const ctx: AttemptContext = {
 				model,
@@ -1122,10 +1037,6 @@ export function streamXhx(
 				}
 			}
 		} catch (error) {
-			// Remember a confirmed refusal even if the caller cancelled this turn.
-			if (apiKey && error instanceof RiskBlockError && error.code === 200109) {
-				armRestriction(apiKey, options?.env);
-			}
 			if (options?.signal?.aborted) {
 				stream.push(abortedEvent(model));
 			} else {

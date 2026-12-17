@@ -166,7 +166,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | organization code for the chat `X-Org-Code` header; personal/empty/invalid values are omitted |
 | `RACCOON_CLIENT_OS_VERSION` | Windows build reported on the chat path (default: registry build, else `10.0.22631`) |
-| `XHX_RESTRICTION_COOLDOWN_MS` | local hold duration after `200109` (default 12600000 = 3.5h); does not control the upstream restriction |
+| `XHX_RESTRICTION_COOLDOWN_MS` | duration for new local holds after `200109` (default 12600000 = 3.5h); changing it does not shorten an active hold or change the upstream restriction |
 | `XHX_DEVICE_STORE` | path to the device-binding store (default `~/.pi/agent/xhx-device.json`) |
 | `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
 
@@ -393,9 +393,13 @@ choose 「问题反馈」 from the avatar menu.
 The gateway refused the request. The response does not establish the exact trigger or when the
 restriction will end.
 
-By default, the extension holds requests for this account locally for 3.5 hours after a `200109`.
-The hold lasts within the current process and survives a token refresh for the same account. A turn
-blocked locally sends no request and reports the local cooldown deadline, not a gateway recovery time.
+After a `200109`, the extension pauses requests for that account for 3.5 hours by default.
+This covers chat, catalog refresh, device operations, account commands and token refresh. It
+also stops queued requests before dispatch. Requests already sent cannot be recalled.
+
+The hold applies within the current process. It survives token rotation when both tokens identify
+the same account. Restarting the process loses the local timer, but does not change the gateway's
+decision. The displayed deadline is in Beijing time. Expiry does not trigger a network probe.
 
 Pause requests through the extension. If the restriction also appears in the official app, choose
 「问题反馈」 there to contact support.

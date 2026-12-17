@@ -16,6 +16,7 @@ import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, llmBase } from "./constants
 import { XHX_COMPAT } from "./compat.ts";
 import { withIdentity } from "./device.ts";
 import { describeError } from "./errors.ts";
+import { assertAccountNotParked, throwIfRiskBlock } from "./restrictions.ts";
 
 /**
  * Thinking control, as the catalog describes it under `params.raccoon_thinking`.
@@ -130,6 +131,7 @@ export function parseCatalog(payload: unknown): CatalogEntry[] {
 
 /** Fetch the catalog with a bearer token. Throws on transport or upstream errors. */
 export async function fetchCatalog(accessToken: string, signal?: AbortSignal): Promise<CatalogEntry[]> {
+	assertAccountNotParked(accessToken);
 	let response: Response;
 	try {
 		response = await fetch(`${llmBase()}/model_catalog`, {
@@ -141,16 +143,17 @@ export async function fetchCatalog(accessToken: string, signal?: AbortSignal): P
 		throw new Error(`拉取模型目录失败：${describeError(error)}`);
 	}
 	const raw = await response.text();
-	if (!response.ok) {
-		throw new Error(`拉取模型目录失败：HTTP ${response.status} ${raw.slice(0, 200)}`);
-	}
 	let payload: unknown;
 	try {
 		payload = JSON.parse(raw);
 	} catch {
-		throw new Error("拉取模型目录失败：响应不是合法 JSON");
+		if (response.ok) throw new Error("拉取模型目录失败：响应不是合法 JSON");
 	}
 	const envelope = asRecord(payload);
+	throwIfRiskBlock(accessToken, envelope, response.status);
+	if (!response.ok) {
+		throw new Error(`拉取模型目录失败：HTTP ${response.status} ${raw.slice(0, 200)}`);
+	}
 	if (typeof envelope.code === "number" && envelope.code !== 0) {
 		throw new Error(`拉取模型目录失败：code=${envelope.code} ${asString(envelope.message)}`);
 	}
