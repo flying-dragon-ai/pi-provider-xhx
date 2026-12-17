@@ -166,7 +166,7 @@ Pick a level with `/thinking`, `--thinking <level>`, or the model's thinking sel
 | `XHX_MIN_INTERVAL_MS` | minimum spacing between requests (default 400; `0` disables) |
 | `XHX_ORG_CODE` | organization code for the chat `X-Org-Code` header; personal/empty/invalid values are omitted |
 | `RACCOON_CLIENT_OS_VERSION` | Windows build reported on the chat path (default: registry build, else `10.0.22631`) |
-| `XHX_RESTRICTION_COOLDOWN_MS` | how long a `200109` parks the account locally before the next probe (default 12600000 = 3.5h; `0` disables) |
+| `XHX_RESTRICTION_COOLDOWN_MS` | local hold duration after `200109` (default 12600000 = 3.5h); does not control the upstream restriction |
 | `XHX_DEVICE_STORE` | path to the device-binding store (default `~/.pi/agent/xhx-device.json`) |
 | `XHX_TIMEOUT_MS` | how long one chat request may take before it is aborted with a clear message (default 600000) |
 
@@ -261,22 +261,19 @@ Grab it from the browser: log in at `xiaohuanxiong.com`, open DevTools → Netwo
 tool calls reach pi as they are generated. Measured against the live gateway with a real
 account: first token at 3.5 s, full answer at 5.0 s, 22 incremental chunks.
 
-v2 also sits behind a risk control that can answer `429` with `code 200108` and block model
-calls for the account. `/llm/v1/chat/completions` serves the same OpenAI shape without that
-gate, but its own streaming path is broken upstream — it answers
-`invalid upstream stream response` inside an SSE frame. So v1 is used non-streaming as the
-safety net: if the streaming attempt is refused before any content arrives, the same request
-is retried once against v1 and the full answer is synthesized into pi's event stream.
-
-A refusal is remembered — 10 minutes for a protocol failure, 30 minutes for a risk-control
-block — so later turns skip the failing path instead of paying a failed round trip every time.
-A stream that dies after content has started surfaces as an error rather than silently
+The v1 non-streaming route is a fallback for a v2 protocol failure before content arrives. The
+extension converts the complete v1 response into pi events and remembers the protocol failure
+for 10 minutes. A stream that fails after content has started ends with an error rather than
 restarting.
 
-A gateway `5xx` (`502`, `503`, `504`, `520`, `524`) is read differently: it says the route failed,
-not that streaming is broken. The turn falls back to v1 once and the streaming verdict is left
-alone, so the next turn still tries v2. The nginx page the gateway returns is reduced to its status
-line — `HTTP 502 Bad Gateway` — instead of being pasted into the transcript.
+An account refusal (`200108` or `200109`) ends the turn without retrying on v1 or changing the
+streaming verdict. After `200109`, the local cooldown also stops queued calls that have not yet
+been sent.
+
+Without an account refusal, a gateway `5xx` (`502`, `503`, `504`, `520`, `524`) means the route
+failed. The turn falls back to v1 once without changing the streaming verdict. The next turn
+still tries v2. An nginx error page is reduced to its status line (for example, `HTTP 502 Bad
+Gateway`) instead of being pasted into the transcript.
 
 ## Wire compatibility
 
@@ -385,33 +382,24 @@ The usual cause is a local proxy that closes idle connections: a non-streaming r
 <details>
 <summary><b>429 with code 200108</b></summary>
 
-The gateway has flagged the account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time. Open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction, or sign in with another account.
+The gateway blocked model calls for the account. To ask for a review, open the 小浣熊 app and
+choose 「问题反馈」 from the avatar menu.
 
 </details>
 
 <details>
-<summary><b>429 with code 200109</b></summary>
+<summary><b>Account restriction (200109)</b></summary>
 
-The gateway's risk control has temporarily restricted the account for abnormal usage or
-non-official client access. Unlike `200108`, this one expires by itself and cannot be lifted early.
-Measured by the Coding2API project (2026-12-07): still blocked at 2h33m, recovered by 3h21m.
+The gateway refused the request. The response does not establish the exact trigger or when the
+restriction will end.
 
-The extension parks the account locally for 3.5 hours after a `200109` and fails the turn without
-touching the gateway, because every request inside the window is more flagged traffic. The park is
-keyed by the account, so a token refresh keeps it and signing in with another account is not
-affected; `XHX_RESTRICTION_COOLDOWN_MS` changes the duration and `0` turns it off.
+By default, the extension holds requests for this account locally for 3.5 hours after a `200109`.
+The hold lasts within the current process and survives a token refresh for the same account. A turn
+blocked locally sends no request and reports the local cooldown deadline, not a gateway recovery time.
 
-A parked turn says so plainly — it does not report an HTTP status or an upstream body, because no
-request was sent. The message names the remaining time, the local time the park lifts, and the
-request shape that will be used afterwards.
-
-The specific trigger fixed in 1.0.4 was an incomplete client fingerprint: chat used the old
-browser/relay shape instead of the official 1.3.2 desktop identity. See
-[Official-client identity](#official-client-identity). An already-issued restriction still has to
-expire; correcting the headers prevents new mismatched requests but does not lift it early.
+Pause requests through the extension. If the restriction also appears in the official app, choose
+「问题反馈」 there to contact support.
 </details>
-
-The extension sends the official 1.3.2 chat identity: the Electron agent, the `raccoon-work` client name, the desktop platform/version/build, and the classic completion body. It still cannot hide the workload: a long agent session sends far more tokens than a human chatting in the app, and pi's system prompt is not the office assistant's. A consumer account can still be flagged for usage patterns even with the correct request shape.
 
 ---
 

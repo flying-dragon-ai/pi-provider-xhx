@@ -252,11 +252,6 @@ interface StreamChunk {
 	model?: string;
 	choices?: { index?: number; delta?: StreamDelta; finish_reason?: string | null }[];
 	usage?: CompletionUsage;
-	code?: number | string;
-	message?: string;
-	msg?: string;
-	error?: { message?: string };
-	status?: { code?: number | string; message?: string };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -271,6 +266,7 @@ function parseCompletion(raw: string): CompletionResponse {
 		throw new Error(`响应不是合法 JSON：${raw.slice(0, 200)}`);
 	}
 	if (!isRecord(value)) throw new Error("上游响应不是 JSON 对象");
+	throwIfRiskBlock(value);
 
 	const code = value.code;
 	if ((typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0")) {
@@ -370,11 +366,15 @@ function describeFailure(error: unknown, timeoutMs: number): string {
 	// The park message is already complete and describes a request that was never
 	// sent; appending the upstream explanation would contradict it.
 	if (error instanceof AccountParkedError) return message;
-	if (message.includes("200109")) {
-		return `${message}\n\nThe gateway's risk control has temporarily restricted this account for abnormal usage or non-official client access. The restriction lifts on its own after a few hours and cannot be appealed early. Retrying inside that window only adds flagged traffic — wait it out, or sign in with another account.\n\nSince 1.2.0 the chat request carries the official desktop 1.3.2 identity, so a restriction raised by an older half-fingerprint request cannot recur. A block that is still active was issued before the fix and has to expire on its own.`;
+	if (error instanceof RiskBlockError && error.code === 200109) {
+		return (
+			`${message}\n\n` +
+			"The gateway refused the request with an account restriction. The response does not identify the exact trigger or when the restriction will end. " +
+			"Pause requests from this integration. If the restriction also appears in the official app, contact support through 「问题反馈」."
+		);
 	}
-	if (message.includes("200108")) {
-		return `${message}\n\nThe gateway has flagged this account for abnormal usage and blocked model calls. It does not clear on its own in a reasonable time: open the 小浣熊 app, click the avatar in the bottom-left, choose 「问题反馈」 and ask them to lift the restriction — or sign in with another account.`;
+	if (error instanceof RiskBlockError && error.code === 200108) {
+		return `${message}\n\nThe gateway has blocked model calls for this account. To ask for a review, open the 小浣熊 app and choose 「问题反馈」.`;
 	}
 	if (GATEWAY_FAILURE_TEXT.test(message)) {
 		return `${message}\n\n上游网关（nginx）在转发请求时失败，不是模型或账号的问题。通常是网关侧的短暂故障，重试即可；连续出现说明网关正在维护或过载，等几分钟再试。`;
@@ -424,21 +424,16 @@ function abortedEvent(model: Model<Api>): AssistantMessageEvent {
 	};
 }
 
-/**
- * A refused streaming attempt is remembered so later turns skip it instead of
- * paying a failed round trip every time. A risk-control block is remembered for
- * longer than a plain protocol failure.
- */
+/** Remember protocol failures; account refusals do not tell us whether streaming works. */
 const STREAM_VERDICT_TTL_MS = 10 * 60 * 1000;
-const STREAM_BLOCKED_TTL_MS = 30 * 60 * 1000;
 let streamingDisabledUntil = 0;
 
 function streamingAllowed(): boolean {
 	return Date.now() >= streamingDisabledUntil;
 }
 
-function disableStreaming(ttlMs = STREAM_VERDICT_TTL_MS): void {
-	streamingDisabledUntil = Date.now() + ttlMs;
+function disableStreaming(): void {
+	streamingDisabledUntil = Date.now() + STREAM_VERDICT_TTL_MS;
 }
 
 /** Test seam: forget a remembered streaming verdict. */
@@ -447,16 +442,9 @@ export function resetStreamingVerdict(): void {
 }
 
 /**
- * `200109` is an account-level restriction with a measured lifetime: still
- * blocked at 2h33m, recovered by 3h21m (Coding2API, 2026-12-07). Every request
- * sent inside that window is more flagged traffic, so the account is parked
- * locally instead of re-probing the gateway on each turn.
- *
- * Keyed by the account, not the token: pi rotates the access token on its own
- * schedule, and a rotation must not silently drop the park and send a probe to
- * a restricted account. Signing in with another account still gets its own key,
- * so it does not inherit this cooldown. In memory only — a restart costs one
- * probe, which is the right trade against a stale on-disk block.
+ * Hold requests locally after a confirmed `200109`. This is an in-process
+ * cooldown, not the gateway's recovery time. Token rotation retains the hold
+ * because it is keyed by account when the token identifies one.
  */
 const RESTRICTION_TTL_MS = 3.5 * 60 * 60 * 1000;
 const restrictions = new Map<string, number>();
@@ -468,10 +456,16 @@ function restrictionKey(apiKey: string): string {
 }
 
 function restrictionRemainingMs(apiKey: string, env?: Record<string, string>): number {
+	if (restrictions.size === 0) return 0;
 	const override = envMs(env, "XHX_RESTRICTION_COOLDOWN_MS");
 	if (override === 0) return 0;
-	const until = restrictions.get(restrictionKey(apiKey));
-	return until === undefined ? 0 : Math.max(0, until - Date.now());
+	const key = restrictionKey(apiKey);
+	const until = restrictions.get(key);
+	if (until === undefined) return 0;
+	const remaining = until - Date.now();
+	if (remaining > 0) return remaining;
+	restrictions.delete(key);
+	return 0;
 }
 
 function armRestriction(apiKey: string, env?: Record<string, string>): void {
@@ -495,13 +489,17 @@ class AccountParkedError extends Error {
 	constructor(readonly remainingMs: number) {
 		super(
 			`账号处于本地冷却，本次请求没有发往网关。剩余 ${Math.ceil(remainingMs / 60_000)} 分钟` +
-				`（约 ${new Date(Date.now() + remainingMs).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} 解除）。\n\n` +
-				"上一次请求被上游以 200109 拒绝，账号级限制期间继续请求只会增加被标记的流量，所以本地先停手。" +
-				"换号（/login xhx）或等窗口结束；要立刻重试可设 XHX_RESTRICTION_COOLDOWN_MS=0。\n\n" +
-				"解除后发出的请求形态：官方桌面端 1.3.2（raccoon-work / Electron 41.0.1）。",
+				`（约 ${new Date(Date.now() + remainingMs).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} 本地冷却结束）。\n\n` +
+				"上一次请求被网关以 200109 拒绝。以上时间仅为本地冷却截止时间，不代表上游已解除限制。" +
+				"请暂停通过本插件发起请求。如官方客户端也受限，请通过「问题反馈」联系支持。",
 		);
 		this.name = "AccountParkedError";
 	}
+}
+
+function assertAccountNotParked(apiKey: string, env?: Record<string, string>): void {
+	const remainingMs = restrictionRemainingMs(apiKey, env);
+	if (remainingMs > 0) throw new AccountParkedError(remainingMs);
 }
 
 /**
@@ -509,29 +507,43 @@ class AccountParkedError extends Error {
  * restricted account is not hit a second time on the v1 route in the same turn.
  */
 class RiskBlockError extends Error {
-	constructor(message: string) {
+	constructor(readonly code: 200108 | 200109, message: string) {
 		super(message);
 		this.name = "RiskBlockError";
 	}
 }
-function looksLikeBrokenStream(text: string): boolean {
-	if (/invalid upstream stream response/i.test(text)) return true;
+
+function riskBlockCode(code: unknown): RiskBlockError["code"] | undefined {
+	if (code === 200108 || code === "200108") return 200108;
+	if (code === 200109 || code === "200109") return 200109;
+	return undefined;
+}
+
+function throwIfRiskBlock(value: Record<string, unknown> | undefined, httpStatus?: number): void {
+	if (!value) return;
+	const error = isRecord(value.error) ? value.error : undefined;
+	const status = isRecord(value.status) ? value.status : undefined;
+	const code = riskBlockCode(value.code) ?? riskBlockCode(error?.code) ?? riskBlockCode(status?.code);
+	if (code === undefined) return;
+	const detail = value.message ?? value.msg ?? error?.message ?? status?.message ?? "";
+	const prefix = httpStatus === undefined ? "上游错误" : `HTTP ${httpStatus}`;
+	throw new RiskBlockError(code, `${prefix}：code=${code} ${typeof detail === "string" ? detail : ""}`.trim());
+}
+
+function parseErrorEnvelope(raw: string): Record<string, unknown> | undefined {
 	try {
-		const value: unknown = JSON.parse(text);
-		if (!isRecord(value)) return false;
-		const code = value.code ?? (isRecord(value.status) ? value.status.code : undefined);
-		return (typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0");
+		const value: unknown = JSON.parse(raw);
+		return isRecord(value) ? value : undefined;
 	} catch {
-		return false;
+		return undefined;
 	}
 }
 
-/** Business codes the gateway uses to refuse an account, not a request. */
-const RISK_BLOCK_CODES = ["200108", "200109"];
-
-/** True when the frame carries the gateway's risk-control block. */
-function isRiskBlock(code: unknown, detail: string): boolean {
-	return RISK_BLOCK_CODES.some((blocked) => String(code) === blocked || detail.includes(blocked));
+function looksLikeBrokenStream(text: string, envelope: Record<string, unknown> | undefined): boolean {
+	if (/invalid upstream stream response/i.test(text)) return true;
+	const status = envelope?.status;
+	const code = envelope?.code ?? (isRecord(status) ? status.code : undefined);
+	return (typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0");
 }
 
 /** Yield the payload of every `data:` line in an SSE body. */
@@ -539,10 +551,14 @@ async function* ssePayloads(body: ReadableStream<Uint8Array>): AsyncGenerator<st
 	const reader = body.getReader();
 	const decoder = new TextDecoder();
 	let buffer = "";
+	let reachedEnd = false;
 	try {
 		while (true) {
 			const { done, value } = await reader.read();
-			if (done) break;
+			if (done) {
+				reachedEnd = true;
+				break;
+			}
 			buffer += decoder.decode(value, { stream: true });
 			let newline = buffer.indexOf("\n");
 			while (newline >= 0) {
@@ -556,6 +572,7 @@ async function* ssePayloads(body: ReadableStream<Uint8Array>): AsyncGenerator<st
 		const tail = buffer.replace(/\r$/, "");
 		if (tail.startsWith("data:")) yield tail.slice(5).trim();
 	} finally {
+		if (!reachedEnd) void reader.cancel().catch(() => {});
 		reader.releaseLock();
 	}
 }
@@ -753,9 +770,11 @@ function isGatewayFailure(status: number): boolean {
 /** The status line `upstreamFailureText` writes for a gateway page. */
 const GATEWAY_FAILURE_TEXT = /HTTP (?:502|503|504|520|524)\b/;
 
-/** Throw a typed error when a 400 names the accepted max_tokens range. */
-async function budgetRangeFailure(response: Response): Promise<never> {
+/** Classify an HTTP failure before considering a route fallback or budget retry. */
+async function handleHttpFailure(response: Response, allowRouteFallback = false): Promise<void> {
 	const raw = await response.text();
+	throwIfRiskBlock(parseErrorEnvelope(raw), response.status);
+	if (allowRouteFallback && isGatewayFailure(response.status)) return;
 	if (response.status === 400) {
 		const range = maxTokensRangeFromError(raw);
 		if (range) throw new BudgetRangeError(range.lo, range.hi, raw.slice(0, 300));
@@ -823,6 +842,8 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
 		? (((await ctx.options.onPayload(body, ctx.model)) ?? body) as Record<string, unknown>)
 		: body;
 	await throttle(ctx.options?.signal, ctx.options?.env);
+	// Another turn may have received an account refusal while this request waited.
+	assertAccountNotParked(ctx.apiKey, ctx.options?.env);
 	const headers = chatHeaders({
 		apiKey: ctx.apiKey,
 		headers: ctx.extraHeaders,
@@ -848,18 +869,15 @@ async function runStreaming(
 ): Promise<boolean> {
 	const response = await send(ctx, body, ctx.streamUrl);
 	if (!response.ok) {
-		// A gateway 5xx says this route failed, not that streaming is broken: try
-		// the v1 non-streaming route for this turn and leave the verdict alone.
-		if (isGatewayFailure(response.status)) {
-			await response.body?.cancel().catch(() => {});
-			return false;
-		}
-		await budgetRangeFailure(response);
+		await handleHttpFailure(response, true);
+		return false;
 	}
 	const contentType = response.headers.get("content-type") ?? "";
 	if (!response.body || !contentType.includes("text/event-stream")) {
 		const raw = await response.text();
-		if (looksLikeBrokenStream(raw)) {
+		const envelope = parseErrorEnvelope(raw);
+		throwIfRiskBlock(envelope);
+		if (looksLikeBrokenStream(raw, envelope)) {
 			disableStreaming();
 			return false;
 		}
@@ -891,21 +909,21 @@ async function runStreaming(
 			continue;
 		}
 		if (!isRecord(parsed)) continue;
-		const chunk = parsed as unknown as StreamChunk;
-		const status = isRecord(chunk.status) ? chunk.status : undefined;
-		const code = chunk.code ?? status?.code;
-		if ((typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0")) {
-			const detail = String(chunk.message ?? chunk.msg ?? chunk.error?.message ?? status?.message ?? "");
-			if (!state.started) {
-				const blocked = isRiskBlock(code, detail);
-				disableStreaming(blocked ? STREAM_BLOCKED_TTL_MS : STREAM_VERDICT_TTL_MS);
-				// A risk block is about the account, not the route: falling back to v1
-				// would send a second request to an account the gateway just refused.
-				if (blocked) throw new RiskBlockError(`上游错误：code=${String(code)} ${detail}`.trim());
-				return false;
+		if (parsed.code !== undefined || parsed.status !== undefined || parsed.error !== undefined) {
+			throwIfRiskBlock(parsed);
+			const status = isRecord(parsed.status) ? parsed.status : undefined;
+			const code = parsed.code ?? status?.code;
+			if ((typeof code === "number" && code !== 0) || (typeof code === "string" && code !== "" && code !== "0")) {
+				if (!state.started) {
+					disableStreaming();
+					return false;
+				}
+				const error = isRecord(parsed.error) ? parsed.error : undefined;
+				const detail = parsed.message ?? parsed.msg ?? error?.message ?? status?.message ?? "";
+				throw new Error(`上游错误：code=${String(code)} ${String(detail)}`.trim());
 			}
-			throw new Error(`上游错误：code=${String(code)} ${detail}`.trim());
 		}
+		const chunk = parsed as unknown as StreamChunk;
 		if (chunk.id && !state.output.responseId) state.output.responseId = chunk.id;
 		if (chunk.model && chunk.model !== ctx.model.id && !state.output.responseModel) {
 			state.output.responseModel = chunk.model;
@@ -962,7 +980,7 @@ async function runNonStreaming(
 	budget: number,
 ): Promise<number | undefined> {
 	const response = await send(ctx, body, ctx.plainUrl);
-	if (!response.ok) await budgetRangeFailure(response);
+	if (!response.ok) await handleHttpFailure(response);
 	const raw = await response.text();
 	const parsed = parseCompletion(raw);
 	await ctx.options?.onProviderStreamEvent?.(parsed, ctx.model);
@@ -1056,8 +1074,7 @@ export function streamXhx(
 		const apiKey = options?.apiKey;
 		try {
 			if (!apiKey) throw new Error("No 小浣熊 access token. Run /login xhx or set XHX_ACCESS_TOKEN.");
-			const parked = restrictionRemainingMs(apiKey, options?.env);
-			if (parked > 0) throw new AccountParkedError(parked);
+			assertAccountNotParked(apiKey, options?.env);
 
 			const ctx: AttemptContext = {
 				model,
@@ -1105,15 +1122,13 @@ export function streamXhx(
 				}
 			}
 		} catch (error) {
+			// Remember a confirmed refusal even if the caller cancelled this turn.
+			if (apiKey && error instanceof RiskBlockError && error.code === 200109) {
+				armRestriction(apiKey, options?.env);
+			}
 			if (options?.signal?.aborted) {
 				stream.push(abortedEvent(model));
 			} else {
-				// Park the account only on a fresh upstream refusal. The park error
-				// itself is excluded by type, so a turn that never reached the gateway
-				// cannot push the deadline out.
-				if (apiKey && !(error instanceof AccountParkedError) && describeError(error).includes("200109")) {
-					armRestriction(apiKey, options?.env);
-				}
 				stream.push(errorEvent(model, describeFailure(error, timeoutMs)));
 			}
 			stream.end();

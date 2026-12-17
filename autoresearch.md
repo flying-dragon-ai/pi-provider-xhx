@@ -113,3 +113,19 @@ is mostly `JSON.parse` (0.67 µs of the 1.95 µs per frame), which is inherent.
   fallback).
 - `refreshModels` (catalog fetch + parse + map) is 0.31 ms against a local mock —
   one-shot per session, not worth optimising.
+
+### 2026-12-17: Account-refusal correctness
+
+Structured account refusals now end the turn instead of triggering a route fallback. A
+confirmed `200109` also stops requests that were prepared but not yet sent. Offline regression
+tests cover HTTP/SSE refusals and the dispatch race. The benchmark and throttle were unchanged.
+
+Same-host A/B against `56e59b5`, 1,500 measured turns per run, no socket:
+
+| SSE chunks | Baseline `turn_ms` | Fix `turn_ms` | Failures |
+| --- | ---: | ---: | ---: |
+| 40 (A/B then B/A) | 0.106–0.107 ms | 0.103–0.105 ms | 0 |
+| 800 (B/A) | 1.557 ms | 1.581 ms | 0 |
+
+These differences are within the observed noise floor. This is a correctness fix, not a claimed
+speedup.

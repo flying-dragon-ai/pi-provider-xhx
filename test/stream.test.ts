@@ -269,8 +269,8 @@ describe("streamXhx", () => {
 		const { final } = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
 		expect(final?.stopReason).toBe("error");
 		expect(final?.errorMessage).toContain("200109");
-		expect(final?.errorMessage).toContain("lifts on its own after a few hours");
-		expect(final?.errorMessage).not.toContain("问题反馈");
+		expect(final?.errorMessage).toContain("does not identify the exact trigger or when the restriction will end");
+		expect(final?.errorMessage).toContain("问题反馈");
 	});
 
 	it("keeps the bound device id off the official 1.3.2 chat path", async () => {
@@ -311,7 +311,9 @@ describe("streamXhx", () => {
 		expect(message).not.toContain("HTTP 429");
 		expect(message).not.toContain('{"error"');
 		expect(message).toContain("本次请求没有发往网关");
-		expect(message).toContain("XHX_RESTRICTION_COOLDOWN_MS=0");
+		expect(message).toContain("本地冷却结束");
+		expect(message).toContain("不代表上游已解除限制");
+		expect(message).not.toContain("XHX_RESTRICTION_COOLDOWN_MS");
 		// The upstream explanation belongs to the first refusal, not to the park.
 		expect(message).not.toContain("non-official client access");
 	});
@@ -332,7 +334,7 @@ describe("streamXhx", () => {
 		expect(mock.requests.filter((r) => r.path.endsWith("/chat/completions")).length).toBe(afterFirst);
 	});
 
-	it("does not fall back to v1 when the stream frame carries a risk block", async () => {
+	it("does not fall back to v1 after an HTTP 429 account refusal", async () => {
 		await mock.close();
 		mock = await startMockUpstream({ chatMode: "restricted" });
 		process.env.XHX_ORIGIN = mock.origin;
@@ -341,6 +343,100 @@ describe("streamXhx", () => {
 		expect(final?.errorMessage).toContain("200109");
 		// One request, not two: a restricted account must not be hit again on v1.
 		expect(mock.requests.filter((r) => r.path.endsWith("/chat/completions"))).toHaveLength(1);
+	});
+
+	it.each([
+		["HTTP 200 JSON", () => Response.json({ code: 200109, message: "restricted" })],
+		["HTTP 503 JSON", () => Response.json({ error: { code: "200109", message: "restricted" } }, { status: 503 })],
+		["HTTP 503 with a text content type", () => new Response('{"error":{"code":200109}}', { status: 503 })],
+		["SSE error envelope", () => new Response('data: {"error":{"code":200109,"message":"restricted"}}\n\n', {
+			headers: { "content-type": "text/event-stream" },
+		})],
+		["SSE restriction after content", () => new Response(
+			'data: {"choices":[{"delta":{"content":"partial"}}]}\n\ndata: {"status":{"code":"200109","message":"restricted"}}\n\n',
+			{ headers: { "content-type": "text/event-stream" } },
+		)],
+	] as const)("stops after an account restriction in %s", async (_name, makeResponse) => {
+		const requests: string[] = [];
+		const fetch: typeof globalThis.fetch = async (input) => {
+			requests.push(String(input));
+			return makeResponse();
+		};
+		const options = { apiKey: mock.validAccessToken(), fetch };
+
+		const first = await collect(streamXhx(model(), userContext, options));
+		expect(first.final?.errorMessage).toContain("200109");
+		expect(requests).toEqual([`${mock.origin}/api/web/llm/v2/chat/completions`]);
+
+		const second = await collect(streamXhx(model(), userContext, options));
+		expect(second.final?.errorMessage).toContain("本地冷却");
+		expect(requests).toHaveLength(1);
+	});
+
+	it("cancels a refused event stream without changing the streaming verdict for other accounts", async () => {
+		let cancelled = false;
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode('data: {"code":200108,"message":"blocked"}\n\n'));
+			},
+			cancel() { cancelled = true; },
+		});
+		const fetch: typeof globalThis.fetch = async () => new Response(body, {
+			headers: { "content-type": "text/event-stream" },
+		});
+		const deniedAccount = makeJwt({ user_id: "denied-fixture" });
+		const { final } = await collect(streamXhx(model(), userContext, { apiKey: deniedAccount, fetch }));
+		expect(final?.errorMessage).toContain("200108");
+		expect(cancelled).toBe(true);
+
+		const healthy = await collect(streamXhx(model(), userContext, { apiKey: mock.validAccessToken() }));
+		expect(healthy.final?.stopReason).toBe("stop");
+		expect(mock.requests.map((request) => request.path)).toEqual(["/api/web/llm/v2/chat/completions"]);
+	});
+
+	it("does not park the account when an unrelated error mentions 200109", async () => {
+		let requests = 0;
+		const fetch: typeof globalThis.fetch = async () => {
+			requests++;
+			return Response.json({ error: { code: "invalid_token", message: "Invalid token (request 200109)" } }, { status: 401 });
+		};
+		const options = { apiKey: mock.validAccessToken(), fetch };
+
+		for (let turn = 0; turn < 2; turn++) {
+			const { final } = await collect(streamXhx(model(), userContext, options));
+			expect(final?.errorMessage).toContain("HTTP 401");
+			expect(final?.errorMessage).not.toContain("account restriction");
+		}
+		expect(requests).toBe(2);
+	});
+
+	it("blocks a prepared request when another turn gets refused before dispatch", async () => {
+		let preparationStarted!: () => void;
+		let resumePreparation!: () => void;
+		const preparing = new Promise<void>((resolve) => { preparationStarted = resolve; });
+		const hold = new Promise<void>((resolve) => { resumePreparation = resolve; });
+		let requests = 0;
+		const fetch: typeof globalThis.fetch = async () => {
+			requests++;
+			return Response.json({ error: { code: 200109 } }, { status: 429 });
+		};
+		const options = { apiKey: mock.validAccessToken(), fetch };
+		const waiting = collect(streamXhx(model(), userContext, {
+			...options,
+			onPayload: async () => {
+				preparationStarted();
+				await hold;
+			},
+		}));
+
+		await preparing;
+		const refused = await collect(streamXhx(model(), userContext, options));
+		resumePreparation();
+		const parked = await waiting;
+
+		expect(refused.final?.errorMessage).toContain("200109");
+		expect(parked.final?.errorMessage).toContain("本地冷却");
+		expect(requests).toBe(1);
 	});
 
 	it("converts cancellation into an aborted result", async () => {
