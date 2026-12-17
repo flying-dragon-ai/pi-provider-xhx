@@ -2,9 +2,6 @@
 
 Deferred, not yet tried. Prune when tried or stale.
 
-- **Per-event `JSON.parse`** dominates long answers (0.67 µs of 1.95 µs/frame).
-  A hand-rolled scanner for the three fields we read would be faster but is a
-  large correctness surface for a cost that only shows at 800+ chunks.
 - **`refreshModels`** (catalog fetch + parse + map) is 0.31 ms against a local
   mock — one-shot per session, not worth optimising.
 - **`sn-minimax-m4` tool-call id strictness.** `rsfree/xhx2api` measured six `2013`
@@ -28,3 +25,11 @@ Deferred, not yet tried. Prune when tried or stale.
 - **`client_device_id_source`.** The bundle sends `unknown` and so does the extension.
   Whether the gateway distinguishes `unknown` from `generated` is unmeasured; changing
   it would be a coin flip.
+- **`AbortSignal.timeout` costs 1.0 us per turn.** A manual `AbortController` plus a
+  `setTimeout` that is cleared when the body finishes would be cheaper and would stop
+  leaving a 600 s timer behind per turn. It needs the cleanup threaded through
+  `runStreaming` and `runNonStreaming`, which is more surface than the 1% is worth
+  until something else touches that code.
+- **`JSON.parse` is a third of the turn and cannot be beaten from JavaScript.** Measured,
+  not assumed — see the dead ends in `autoresearch.md`. Only a change to the frame count
+  or the frame size would move it.

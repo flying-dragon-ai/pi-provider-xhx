@@ -8,19 +8,36 @@
  * those appear on an official chat request. A raw `https.request` adds only
  * `Host`, `Connection` and `Content-Length`.
  *
- * The result is wrapped in a `Response` so the rest of the request path does not
- * care which transport produced it.
+ * The response is handed back as a `GatewayResponse` rather than a `Response`.
+ * Wrapping the socket in a web `ReadableStream` costs about 10 us per turn in
+ * the read loop — measured against the same bytes read straight off the Node
+ * stream — and the only consumer is `responseLines`, which reads either.
  */
 
 import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 
 /** The official client disables keep-alive, so every request carries `Connection: close`. */
 const httpAgent = new HttpAgent({ keepAlive: false });
 const httpsAgent = new HttpsAgent({ keepAlive: false });
 
-export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+/** A response body as either transport hands it over. */
+export type ResponseBody = ReadableStream<Uint8Array> | Readable;
+
+/**
+ * The part of `Response` this extension uses. A real `Response` satisfies it, so
+ * an injected `fetch` keeps working unchanged.
+ */
+export interface GatewayResponse {
+	readonly ok: boolean;
+	readonly status: number;
+	readonly headers: Headers;
+	readonly body: ResponseBody | null;
+	text(): Promise<string>;
+}
+
+export type FetchLike = (url: string, init: RequestInit) => Promise<GatewayResponse>;
 
 function headersOf(init: RequestInit): Record<string, string> {
 	const out: Record<string, string> = {};
@@ -53,14 +70,20 @@ function bodyOf(init: RequestInit): string | Buffer | undefined {
 	throw new TypeError("officialFetch accepts a string or byte body only");
 }
 
-export function officialFetch(url: string, init: RequestInit): Promise<Response> {
+async function collectText(stream: Readable): Promise<string> {
+	const chunks: Buffer[] = [];
+	for await (const chunk of stream) chunks.push(chunk as Buffer);
+	return Buffer.concat(chunks).toString("utf8");
+}
+
+export function officialFetch(url: string, init: RequestInit): Promise<GatewayResponse> {
 	const target = new URL(url);
 	const secure = target.protocol === "https:";
 	const send = secure ? httpsRequest : httpRequest;
 	const body = bodyOf(init);
 	const signal = init.signal;
 
-	return new Promise<Response>((resolve, reject) => {
+	return new Promise<GatewayResponse>((resolve, reject) => {
 		const request = send(
 			target,
 			{
@@ -76,15 +99,15 @@ export function officialFetch(url: string, init: RequestInit): Promise<Response>
 					if (Array.isArray(value)) for (const item of value) headers.append(key, item);
 					else headers.set(key, value);
 				}
-				// 204 and 304 must not carry a body, and `Response` rejects one.
-				const empty = status === 204 || status === 304;
 				response.once("close", cleanup);
-				resolve(
-					new Response(empty ? null : (Readable.toWeb(response) as ReadableStream<Uint8Array>), {
-						status,
-						headers,
-					}),
-				);
+				resolve({
+					ok: status >= 200 && status < 300,
+					status,
+					headers,
+					// 204 and 304 carry no body.
+					body: status === 204 || status === 304 ? null : response,
+					text: () => collectText(response),
+				});
 			},
 		);
 

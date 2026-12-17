@@ -35,7 +35,7 @@ import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai
 import { llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 import { chatHeaders } from "./chat-headers.ts";
-import { type FetchLike, officialFetch } from "./transport.ts";
+import { type FetchLike, type GatewayResponse, officialFetch, type ResponseBody } from "./transport.ts";
 import {
 	AccountParkedError,
 	assertAccountNotParked,
@@ -182,21 +182,26 @@ export function toOpenAIMessages(messages: readonly Message[]): OpenAIMessage[] 
 			continue;
 		}
 		if (message.role === "assistant") {
-			const text = message.content
-				.filter((part): part is TextContent => part.type === "text")
-				.map((part) => part.text)
-				.join("");
-			const thinking = message.content
-				.filter((part) => part.type === "thinking")
-				.map((part) => (part as { thinking: string }).thinking)
-				.join("\n");
-			const toolCalls = message.content
-				.filter((part): part is ToolCall => part.type === "toolCall")
-				.map((call) => ({
-					id: call.id,
-					type: "function",
-					function: { name: call.name, arguments: JSON.stringify(call.arguments) },
-				}));
+			// One pass over the parts. Three filter/map/join chains allocated three
+			// arrays per assistant message and walked the content three times.
+			let text = "";
+			let thinking = "";
+			let hasThinking = false;
+			const toolCalls: { id: string; type: "function"; function: { name: string; arguments: string } }[] = [];
+			for (const part of message.content) {
+				if (part.type === "text") {
+					text += part.text;
+				} else if (part.type === "thinking") {
+					thinking = hasThinking ? `${thinking}\n${part.thinking}` : part.thinking;
+					hasThinking = true;
+				} else if (part.type === "toolCall") {
+					toolCalls.push({
+						id: part.id,
+						type: "function",
+						function: { name: part.name, arguments: JSON.stringify(part.arguments) },
+					});
+				}
+			}
 			if (text === "" && toolCalls.length === 0) continue;
 			const entry: OpenAIMessage = { role: "assistant", content: text };
 			if (thinking !== "") entry.reasoning_content = thinking;
@@ -204,10 +209,13 @@ export function toOpenAIMessages(messages: readonly Message[]): OpenAIMessage[] 
 			out.push(entry);
 			continue;
 		}
-		const result = message.content
-			.filter((part): part is TextContent => part.type === "text")
-			.map((part) => part.text)
-			.join("\n");
+		let result = "";
+		let hasText = false;
+		for (const part of message.content) {
+			if (part.type !== "text") continue;
+			result = hasText ? `${result}\n${part.text}` : part.text;
+			hasText = true;
+		}
 		out.push({
 			role: "tool",
 			tool_call_id: message.toolCallId,
@@ -460,34 +468,67 @@ function looksLikeBrokenStream(text: string, envelope: Record<string, unknown> |
 }
 
 /** Nonempty response lines, including event streams returned with a non-2xx status. */
-async function* responseLines(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
-	const reader = body.getReader();
+async function* responseLines(body: ResponseBody): AsyncGenerator<string> {
 	const decoder = new TextDecoder();
 	let buffer = "";
-	let reachedEnd = false;
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) {
-				reachedEnd = true;
-				break;
+	let start = 0;
+
+	// A web stream is read through its reader: `for await` on one costs ~12% more
+	// per chunk at 800 chunks. A Node stream is iterated directly, which is its
+	// cheapest interface. The split is written out in both branches rather than
+	// factored into a helper because it runs once per chunk on the hot path.
+	if (typeof (body as ReadableStream<Uint8Array>).getReader === "function") {
+		const reader = (body as ReadableStream<Uint8Array>).getReader();
+		let reachedEnd = false;
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) {
+					reachedEnd = true;
+					break;
+				}
+				buffer += decoder.decode(value, { stream: true });
+				let newline = buffer.indexOf("\n", start);
+				while (newline >= 0) {
+					// A CRLF line ends one code unit earlier. Comparing the code unit
+					// avoids a regex allocation per line.
+					const end = newline > start && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
+					if (end > start) yield buffer.slice(start, end);
+					start = newline + 1;
+					newline = buffer.indexOf("\n", start);
+				}
+				// One slice per chunk instead of one per line: a chunk carrying many
+				// frames would otherwise copy the tail once for every frame in it.
+				if (start > 0) {
+					buffer = buffer.slice(start);
+					start = 0;
+				}
 			}
-			buffer += decoder.decode(value, { stream: true });
-			let newline = buffer.indexOf("\n");
+		} finally {
+			if (!reachedEnd) void reader.cancel().catch(() => {});
+			reader.releaseLock();
+		}
+	} else {
+		for await (const chunk of body as AsyncIterable<Uint8Array>) {
+			buffer += decoder.decode(chunk, { stream: true });
+			let newline = buffer.indexOf("\n", start);
 			while (newline >= 0) {
-				const line = buffer.slice(0, newline).replace(/\r$/, "");
-				buffer = buffer.slice(newline + 1);
-				if (line) yield line;
-				newline = buffer.indexOf("\n");
+				const end = newline > start && buffer.charCodeAt(newline - 1) === 13 ? newline - 1 : newline;
+				if (end > start) yield buffer.slice(start, end);
+				start = newline + 1;
+				newline = buffer.indexOf("\n", start);
+			}
+			if (start > 0) {
+				buffer = buffer.slice(start);
+				start = 0;
 			}
 		}
-		buffer += decoder.decode();
-		const tail = buffer.replace(/\r$/, "");
-		if (tail) yield tail;
-	} finally {
-		if (!reachedEnd) void reader.cancel().catch(() => {});
-		reader.releaseLock();
 	}
+
+	buffer += decoder.decode();
+	const end =
+		buffer.length > start && buffer.charCodeAt(buffer.length - 1) === 13 ? buffer.length - 1 : buffer.length;
+	if (end > start) yield buffer.slice(start, end);
 }
 
 interface StreamState {
@@ -684,7 +725,11 @@ function isGatewayFailure(status: number): boolean {
 const GATEWAY_FAILURE_TEXT = /HTTP (?:502|503|504|520|524)\b/;
 
 /** Classify an HTTP failure before considering a route fallback or budget retry. */
-async function handleHttpFailure(ctx: AttemptContext, response: Response, allowRouteFallback = false): Promise<void> {
+async function handleHttpFailure(
+	ctx: AttemptContext,
+	response: GatewayResponse,
+	allowRouteFallback = false,
+): Promise<void> {
 	// An error stream can stay open after a refusal. Stop as soon as its code arrives.
 	let raw: string;
 	if (response.body && response.headers.get("content-type")?.includes("text/event-stream")) {
@@ -762,7 +807,7 @@ interface AttemptContext {
 }
 
 /** Run one request and return the response, after the shared pre-flight work. */
-async function send(ctx: AttemptContext, body: Record<string, unknown>, url: string): Promise<Response> {
+async function send(ctx: AttemptContext, body: Record<string, unknown>, url: string): Promise<GatewayResponse> {
 	const payload: Record<string, unknown> = ctx.options?.onPayload
 		? (((await ctx.options.onPayload(body, ctx.model)) ?? body) as Record<string, unknown>)
 		: body;
@@ -776,7 +821,14 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
 		body: JSON.stringify(payload),
 		signal: requestSignal(ctx.options?.signal, ctx.timeoutMs),
 	});
-	await ctx.options?.onResponse?.({ status: response.status, headers: Object.fromEntries(response.headers) }, ctx.model);
+	// The header map is only built when a callback will read it: `Object.fromEntries`
+	// on the response headers ran on every turn even with no `onResponse`.
+	if (ctx.options?.onResponse) {
+		await ctx.options.onResponse(
+			{ status: response.status, headers: Object.fromEntries(response.headers) },
+			ctx.model,
+		);
+	}
 	return response;
 }
 
@@ -822,7 +874,10 @@ async function runStreaming(
 
 	for await (const line of responseLines(response.body)) {
 		if (!line.startsWith("data:")) continue;
-		const payload = line.slice(5).trim();
+		// SSE puts one optional space after the colon. Slicing past it avoids the
+		// second allocation `trim()` would make; the JSON parser tolerates any
+		// whitespace that is left.
+		const payload = line.charCodeAt(5) === 32 ? line.slice(6) : line.slice(5);
 		if (payload === "" || payload === "[DONE]") continue;
 		let parsed: unknown;
 		try {
@@ -998,15 +1053,16 @@ export function streamXhx(
 		try {
 			if (!apiKey) throw new Error("No 小浣熊 access token. Run /login xhx or set XHX_ACCESS_TOKEN.");
 			assertAccountNotParked(apiKey);
-
+			// One origin read per turn: both routes derive from it.
+			const origin = resolveOrigin(options?.env);
 			const ctx: AttemptContext = {
 				model,
 				options,
 				stream,
 				apiKey,
 				timeoutMs,
-				streamUrl: `${llmBase(resolveOrigin(options?.env))}/chat/completions`,
-				plainUrl: `${llmBaseV1(resolveOrigin(options?.env))}/chat/completions`,
+				streamUrl: `${llmBase(origin)}/chat/completions`,
+				plainUrl: `${llmBaseV1(origin)}/chat/completions`,
 				fetchImpl: options?.fetch ?? officialFetch,
 			};
 

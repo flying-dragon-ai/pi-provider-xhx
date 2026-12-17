@@ -156,3 +156,42 @@ touches `officialFetch`, and `XHX_MIN_INTERVAL_MS=0` disables the jitter:
 | after | 0.103 ms | 0 |
 
 Within the noise floor. `tsc --noEmit`, the full vitest suite and the fingerprint check all pass.
+
+### 2026-12-17: Request-path and stream-loop cost
+
+Profiled the turn with `--cpu-prof` and priced each piece with `bench/micro.mjs`. A turn was ~100 us;
+the breakdown is `JSON.parse` 32 us, transport reads 28 us (stub) / 20 us (socket), event pushes
+7.7 us, `TextDecoder` 6.3 us, `JSON.stringify` 4.2 us.
+
+| Change | Effect |
+| --- | --- |
+| `responseLines`: offset scan, one slice per chunk, no regex | −6% at 800 chunks |
+| `toOpenAIMessages`: one pass instead of three filter/map/join chains | −1.7% |
+| `resolveOrigin` once per turn instead of twice | −0.3% |
+| `line.slice(5).trim()` → code-unit check | −0.1% |
+| `Object.fromEntries(response.headers)` only when `onResponse` exists | −2% |
+| `GatewayResponse` + Node stream instead of `Readable.toWeb` | −8 us in production |
+
+Same-host interleaved A/B, 800 turns per run:
+
+| SSE chunks | HEAD `2a4a97f` | after |
+| --- | ---: | ---: |
+| 40 | 0.103–0.110 ms | 0.097–0.101 ms |
+| 800 | 1.657–1.746 ms | 1.596–1.648 ms |
+
+The stub benchmark injects a web `Response`, so it measures the web-stream read path; production
+uses `officialFetch`, which hands over the socket. `--mode socket` and `bench/micro.mjs` cover that
+side, and the stub number is the conservative one.
+
+### Dead ends
+
+- **A hand-written JSON frame reader.** `JSON.parse` is 32 us of the turn — a third of it — so a
+  reader that materializes only `id`, `model`, `usage` and `choices[0]` looked like the big win. It
+  is not: measured at 40.6 us against `JSON.parse`'s 34.1 us on the same 42 frames. V8's parser is
+  native and the object graph is not what costs. The prototype is gone; this is the measurement.
+- **`Buffer.toString` instead of `TextDecoder`.** 3.8 us against 6.3 us, but it corrupts a UTF-8
+  sequence split across chunks, and the tail handling costs more than the 2.5 us it saves.
+- **`for await` over a web `ReadableStream`.** 12% slower per chunk than `getReader().read()` at 800
+  chunks. The loop branches: reader for web, `for await` for Node.
+- **`Readable.toWeb` on the socket.** 31.2 us against 19.8 us for the Node stream directly. That is
+  why `officialFetch` returns a `GatewayResponse` carrying the socket.
