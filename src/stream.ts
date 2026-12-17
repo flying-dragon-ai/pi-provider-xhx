@@ -32,7 +32,7 @@ import {
 	createAssistantMessageEventStream,
 } from "@earendil-works/pi-ai/compat";
 import { parseToolCallArguments } from "@earendil-works/pi-ai/utils/json-parse";
-import { resolveTranscript, resolveTranscriptTools } from "@earendil-works/pi-ai/utils/transcript";
+import { getInitialSystemMessage, resolveTranscript } from "@earendil-works/pi-ai/utils/transcript";
 import { llmBase, llmBaseV1, resolveOrigin } from "./constants.ts";
 import { describeError, isTimeoutFailure, isTransportFailure } from "./errors.ts";
 import { chatHeaders } from "./chat-headers.ts";
@@ -163,7 +163,8 @@ export function toOpenAIMessages(messages: readonly Message[]): OpenAIMessage[] 
 						.map(([name, value]) => `${name}: ${value}`)
 						.join("\n")
 				: "";
-			const body = [textOf(message.content), sections].filter((part) => part !== "").join("\n\n");
+			const prompt = textOf(message.content);
+			const body = prompt && sections ? `${prompt}\n\n${sections}` : prompt || sections;
 			if (body !== "") out.push({ role: "system", content: body });
 			continue;
 		}
@@ -188,7 +189,7 @@ export function toOpenAIMessages(messages: readonly Message[]): OpenAIMessage[] 
 			let text = "";
 			let thinking = "";
 			let hasThinking = false;
-			const toolCalls: { id: string; type: "function"; function: { name: string; arguments: string } }[] = [];
+			let toolCalls: { id: string; type: "function"; function: { name: string; arguments: string } }[] | undefined;
 			for (const part of message.content) {
 				if (part.type === "text") {
 					text += part.text;
@@ -196,17 +197,17 @@ export function toOpenAIMessages(messages: readonly Message[]): OpenAIMessage[] 
 					thinking = hasThinking ? `${thinking}\n${part.thinking}` : part.thinking;
 					hasThinking = true;
 				} else if (part.type === "toolCall") {
-					toolCalls.push({
+					(toolCalls ??= []).push({
 						id: part.id,
 						type: "function",
 						function: { name: part.name, arguments: JSON.stringify(part.arguments) },
 					});
 				}
 			}
-			if (text === "" && toolCalls.length === 0) continue;
+			if (text === "" && !toolCalls) continue;
 			const entry: OpenAIMessage = { role: "assistant", content: text };
 			if (thinking !== "") entry.reasoning_content = thinking;
-			if (toolCalls.length > 0) entry.tool_calls = toolCalls;
+			if (toolCalls) entry.tool_calls = toolCalls;
 			out.push(entry);
 			continue;
 		}
@@ -764,7 +765,9 @@ function buildBody(
 	budget: number,
 ): Record<string, unknown> {
 	const normalized = resolveTranscript(context, false);
-	const tools = resolveTranscriptTools(normalized.messages, "none").requestTools;
+	// With system messages collapsed, pi has already replayed tool additions
+	// and removals into the leading message. Don't scan the transcript again.
+	const tools = getInitialSystemMessage(normalized.messages)?.toolsAdded;
 	const thinking = thinkingValue(model, options?.reasoning);
 	const body: Record<string, unknown> = {
 		model: model.id,
@@ -772,7 +775,7 @@ function buildBody(
 		stream,
 		max_tokens: budget,
 	};
-	if (tools.length > 0) {
+	if (tools && tools.length > 0) {
 		body.tools = toOpenAITools(tools);
 		if (options?.toolChoice !== undefined) body.tool_choice = options.toolChoice;
 	}
