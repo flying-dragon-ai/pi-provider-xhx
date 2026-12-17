@@ -34,7 +34,13 @@ export function jwtExpiry(token: string): number {
 	return Math.trunc(seconds * 1000);
 }
 
-/** User id from `user_id` / `userId` / `uid` / `userID`, or "" when absent. */
+/**
+ * Account id from the token, or "" when absent.
+ *
+ * The IAM token carries it in `sub`; older shapes used `user_id` / `userId` /
+ * `uid` / `userID`. `restrictions.ts` keys the local hold on this, so a token
+ * refresh for the same account keeps the hold.
+ */
 export function jwtUserId(token: string): string {
 	const payload = decodePayload(token);
 	if (!payload) return "";
