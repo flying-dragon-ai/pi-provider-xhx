@@ -212,7 +212,7 @@ build number once and falls back to `10.0.22631`.
 every value: `bundle` (read out of the client's own `app.asar`), `capture` (seen on a real 1.3.2
 request), or `inferred` (reasoned from the bundle but not directly observed).
 
-`npm run verify:fingerprint` boots a recording HTTP server, runs the real `streamXhx` and
+In the repository, `npm run verify:fingerprint` boots a recording HTTP server, runs the real `streamXhx` and
 `fetchCatalog` paths against it, and diffs the captured request against that spec — every header,
 every forbidden header, and the body fields. Each row prints its provenance, so a field that is
 only inferred is visible as such rather than passing silently.
