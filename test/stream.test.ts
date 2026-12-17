@@ -731,6 +731,24 @@ describe("streamXhx", () => {
 		expect(seen.some((frame) => (frame as { choices?: unknown }).choices !== undefined)).toBe(true);
 	});
 
+	it("releases the unread response when onResponse rejects before streaming", async () => {
+		let cancelled = false;
+		const body = new ReadableStream<Uint8Array>({
+			cancel() {
+				cancelled = true;
+				throw new Error("cancel failed");
+			},
+		});
+		const { types, final } = await collect(streamXhx(model(), userContext, {
+			apiKey: mock.validAccessToken(),
+			fetch: async () => new Response(body, { headers: { "content-type": "text/event-stream" } }),
+			onResponse: async () => { throw new Error("response hook rejected"); },
+		}));
+		expect(types).toEqual(["error"]);
+		expect(final?.errorMessage).toContain("response hook rejected");
+		expect(cancelled).toBe(true);
+	});
+
 	it("cancels a buffered response when the raw-event observer rejects", async () => {
 		let cancelled = false;
 		const body = new ReadableStream<Uint8Array>({

@@ -816,13 +816,20 @@ async function send(ctx: AttemptContext, body: Record<string, unknown>, url: str
 		body: JSON.stringify(payload),
 		signal: requestSignal(ctx.options?.signal, ctx.timeoutMs),
 	});
-	// The header map is only built when a callback will read it: `Object.fromEntries`
-	// on the response headers ran on every turn even with no `onResponse`.
 	if (ctx.options?.onResponse) {
-		await ctx.options.onResponse(
-			{ status: response.status, headers: Object.fromEntries(response.headers) },
-			ctx.model,
-		);
+		try {
+			await ctx.options.onResponse(
+				{ status: response.status, headers: Object.fromEntries(response.headers) },
+				ctx.model,
+			);
+		} catch (error) {
+			// The reader hasn't taken ownership yet. Don't leave a live SSE
+			// connection behind or let cancellation mask the observer error.
+			const unread = response.body;
+			if (unread && "cancel" in unread) void unread.cancel().catch(() => {});
+			else unread?.destroy();
+			throw error;
+		}
 	}
 	return response;
 }
