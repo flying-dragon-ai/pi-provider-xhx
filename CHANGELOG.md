@@ -3,6 +3,15 @@
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-23
+
+The live catalog dropped `sn-qwen4-max`. The fallback list is what pi registers before the first
+successful fetch, so it now matches the gateway again: 8 visible models, no additions, no other
+changes.
+
+- **`sn-qwen4-max` is gone.** `npm run check:upstream` reports the live catalog at 8 visible models
+  against a fallback of 9; removing the entry brings it back in sync. A session that had it selected
+  falls back to the provider default.
 ## [1.4.0] - 2026-12-17
 
 The disguise was built on a 1.3.2 capture that the current client no longer produces. Desktop 1.3.3

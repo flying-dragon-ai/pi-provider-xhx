@@ -48,13 +48,6 @@ export const FALLBACK_CATALOG: FallbackModel[] = [
 		thinking: thinking(LITE_LEVELS, true),
 	},
 	{
-		id: "sn-qwen4-max",
-		name: "Qwen4-Max",
-		contextWindow: 1_000_000,
-		maxTokens: 100_000,
-		thinking: thinking(THREE_LEVELS, true),
-	},
-	{
 		id: "sn-minimax-m4",
 		name: "MiniMax-M4",
 		contextWindow: 1_000_000,
